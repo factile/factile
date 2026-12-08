@@ -64,7 +64,8 @@ type curatorWorkspace interface {
 }
 
 func Start(ws factile.Workspace, opts Options) (*Server, error) {
-	if _, err := ws.Summary(context.Background()); err != nil {
+	summary, err := ws.Summary(context.Background())
+	if err != nil {
 		return nil, factile.NormalizeError(err)
 	}
 	listener, err := listenLoopback(opts.Port)
@@ -80,7 +81,7 @@ func Start(ws factile.Workspace, opts Options) (*Server, error) {
 		DevAssets: opts.DevAssets,
 	}
 	httpServer := &http.Server{
-		Handler: NewHandler(ws, opts),
+		Handler: newHandler(ws, opts, detectTaskTracker(summary.Workspace.WorkspaceDir)),
 	}
 	return &Server{result: result, listener: listener, server: httpServer}, nil
 }
@@ -115,10 +116,14 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func NewHandler(ws curatorWorkspace, opts Options) http.Handler {
+	return newHandler(ws, opts, nil)
+}
+
+func newHandler(ws curatorWorkspace, opts Options, tasks *taskTracker) http.Handler {
 	mux := http.NewServeMux()
 	drafts, supportsDrafts := ws.(draftWorkspace)
 	mux.HandleFunc(APIPrefix+"/health", healthHandler(opts))
-	mux.HandleFunc(APIPrefix+"/capabilities", capabilitiesHandler(opts, opts.Curator && supportsDrafts))
+	mux.HandleFunc(APIPrefix+"/capabilities", capabilitiesHandler(opts, opts.Curator && supportsDrafts, tasks))
 	mux.HandleFunc(APIPrefix+"/source", sourceHandler(ws, opts))
 	mux.HandleFunc(APIPrefix+"/views", viewsHandler(ws))
 	mux.HandleFunc(APIPrefix+"/view", viewHandler(ws))
@@ -129,6 +134,9 @@ func NewHandler(ws curatorWorkspace, opts Options) http.Handler {
 	mux.HandleFunc(APIPrefix+"/reader/context", contextHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/graph", graphHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/validate", validateHandler(ws))
+	mux.HandleFunc(APIPrefix+"/tasks/list", tasks.list)
+	mux.HandleFunc(APIPrefix+"/tasks/show", tasks.show)
+	mux.HandleFunc(APIPrefix+"/tasks/epic", tasks.epic)
 	if opts.Curator && supportsDrafts {
 		mux.HandleFunc(APIPrefix+"/writer/draft", draftHandler(drafts))
 	} else {
@@ -208,12 +216,12 @@ func healthHandler(opts Options) http.HandlerFunc {
 	}
 }
 
-func capabilitiesHandler(opts Options, drafts bool) http.HandlerFunc {
+func capabilitiesHandler(opts Options, drafts bool, tasks *taskTracker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireGet(w, r) {
 			return
 		}
-		writeJSON(w, map[string]any{
+		result := map[string]any{
 			"transport": "local_http",
 			"mode":      mode(opts),
 			"reader": map[string]bool{
@@ -242,7 +250,11 @@ func capabilitiesHandler(opts Options, drafts bool) http.HandlerFunc {
 				"view_set":       false,
 				"view_delete":    false,
 			},
-		})
+		}
+		if tasks != nil {
+			result["tasks"] = tasks.identity
+		}
+		writeJSON(w, result)
 	}
 }
 

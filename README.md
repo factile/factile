@@ -103,6 +103,26 @@ go build -o factile ./cmd/factile
 `factile ui --dev-assets http://127.0.0.1:5173` keeps using Vite assets during
 UI development. Release binaries do not require Node or npm at runtime.
 
+When `bd` is on PATH and the directory containing the workspace's
+`factile.toml` owns a `.beads` tracker, the sidebar offers a read-only Tasks
+section below Knowledge. Its menu offers Epics, Ready, Blocked, and Closed.
+Use **Needed by other tasks** in Ready to find
+work that can start and has other tasks waiting on it. Blocked shows immediate
+blockers and ready prerequisites, including prerequisites further up the chain.
+Epics shows open epics by default, with a completion bar and task count for
+each. Use the status filter to see closed epics, or open an epic to see its
+direct children in dependency order, with prerequisites first. Ready children
+are marked. Closed shows all closures, newest first,
+with undated closures at the end. Use the date dropdown to limit the list to
+the last 24 hours, 7 days or 30 days. Task rows show the creation date next to
+the Bead ID.
+
+Search matches titles and Bead IDs across all statuses. Bead IDs in document
+prose open issue details. Browser Back and the current document breadcrumb
+return you to the document and reading position. Visible task data refreshes
+when you return to the window or reopen a view. Mounted documents use the same
+workspace tracker. Knowledge browsing works independently of Beads.
+
 To smoke-test the embedded UI bridge from a checkout:
 
 ```bash

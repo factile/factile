@@ -108,7 +108,7 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "deprecate <document-path> --rev <rev> --reason <text>", description: "Mark a document deprecated"},
 		}},
 		{title: "Bundle admin", items: []helpItem{
-			{command: "migrate <physical-bundle-directory> [--apply]", description: "Preview or apply the explicit OKF v0.2 conversion"},
+			{command: "migrate <physical-bundle-directory> [--apply]", description: "Preview or apply an upgrade to OKF 0.3"},
 			{command: "bundle find [path]", description: "Find local OKF bundles"},
 			{command: "bundle inspect <directory>", description: "Inspect one physical bundle"},
 		}},

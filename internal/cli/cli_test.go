@@ -50,6 +50,7 @@ func TestCLIHelpAndReadJSON(t *testing.T) {
 			"review list [path]",
 			"Curator commands",
 			"Bundle admin",
+			"Preview or apply an upgrade to OKF 0.3",
 			"Agents and MCP",
 			"--body <file|->",
 			"--replace-text",
