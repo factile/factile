@@ -250,45 +250,88 @@ cat rows.json
 	}
 }
 
-func TestOrderEpicChildren(t *testing.T) {
-	row := func(id string, dependencies ...taskPrerequisite) taskChild {
+func TestOrderTaskRows(t *testing.T) {
+	at := func(day int) *time.Time {
+		ts := time.Date(2026, time.October, day, 9, 0, 0, 0, time.UTC)
+		return &ts
+	}
+	row := func(id string, created *time.Time, dependencies ...taskPrerequisite) taskChild {
 		return taskChild{
-			taskRow:      taskRow{taskReference: taskReference{ID: id}},
+			taskRow:      taskRow{taskReference: taskReference{ID: id}, CreatedAt: created},
 			Dependencies: dependencies,
 		}
 	}
 	blocks := func(id string) taskPrerequisite { return taskPrerequisite{ID: id, Type: "blocks"} }
-	start := row("start")
+	start := row("start", at(2))
 	start.Status = "closed"
+	blockedRow := func(id string, created *time.Time, blockedBy ...string) taskChild {
+		return taskChild{
+			taskRow: taskRow{taskReference: taskReference{ID: id}, CreatedAt: created, BlockedBy: blockedBy},
+		}
+	}
+	dupEdge := row("dup-dep", at(2), blocks("dup-base"), blocks("dup-base"))
+	dupEdge.BlockedBy = []string{"dup-base"}
+
 	for _, test := range []struct {
-		name     string
-		children []taskChild
-		want     []string
+		name  string
+		items []taskChild
+		want  []string
 	}{
 		{
-			name: "branched chain and original-order tie break",
-			children: []taskChild{
-				row("finish", blocks("second"), blocks("parallel")),
-				row("second", blocks("start")),
-				row("unrelated", blocks("outside-epic"), taskPrerequisite{ID: "finish", Type: "related"}),
+			name: "branched chain with oldest-first creation date tie break",
+			items: []taskChild{
+				row("finish", at(5), blocks("second"), blocks("parallel")),
+				row("second", at(4), blocks("start")),
+				row("unrelated", at(3), blocks("outside-epic"), taskPrerequisite{ID: "finish", Type: "related"}, taskPrerequisite{ID: "start", Type: "parent-child"}),
 				start,
-				row("parallel", blocks("start")),
+				row("parallel", at(1), blocks("start")),
 			},
-			want: []string{"unrelated", "start", "second", "parallel", "finish"},
+			want: []string{"start", "parallel", "unrelated", "second", "finish"},
 		},
 		{
-			name:     "keep independent rows in the original order",
-			children: []taskChild{row("third"), row("first"), row("second")},
-			want:     []string{"third", "first", "second"},
+			name: "newer prerequisite unblocks older dependent before newer independent row",
+			items: []taskChild{
+				row("newest-independent", at(3)),
+				row("newer-prereq", at(2)),
+				row("older-dependent", at(1), blocks("newer-prereq")),
+			},
+			want: []string{"newer-prereq", "older-dependent", "newest-independent"},
 		},
 		{
-			name:     "cyclic rows remain visible",
-			children: []taskChild{row("first", blocks("second")), row("second", blocks("first")), row("independent")},
-			want:     []string{"independent", "first", "second"},
+			name: "dated rows appear before undated rows with deterministic tie break",
+			items: []taskChild{
+				row("undated-first", nil),
+				row("newer", at(10)),
+				row("undated-second", nil),
+				row("older-a", at(1)),
+				row("older-b", at(1)),
+			},
+			want: []string{"older-a", "older-b", "newer", "undated-first", "undated-second"},
+		},
+		{
+			name: "blocked_by edges order prerequisites before dependents and deduplicate edges",
+			items: []taskChild{
+				blockedRow("step-3", at(1), "step-2"),
+				blockedRow("step-2", at(2), "step-1"),
+				blockedRow("step-1", at(3), "outside"),
+				dupEdge,
+				row("dup-base", at(4)),
+			},
+			want: []string{"step-1", "step-2", "step-3", "dup-base", "dup-dep"},
+		},
+		{
+			name: "cyclic rows remain visible in oldest-first creation order",
+			items: []taskChild{
+				row("cycle-newer", at(2), blocks("cycle-older")),
+				row("cycle-older", at(1), blocks("cycle-newer")),
+				row("independent", at(5)),
+				row("self-loop", at(3), blocks("self-loop")),
+			},
+			want: []string{"independent", "cycle-older", "cycle-newer", "self-loop"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			rows := orderEpicChildren(test.children)
+			rows := orderTaskRows(test.items)
 			var got []string
 			for _, row := range rows {
 				got = append(got, row.ID)
@@ -298,4 +341,115 @@ func TestOrderEpicChildren(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTaskListsOrderByDependenciesThenOldestFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell stub for bd")
+	}
+	dir := t.TempDir()
+	bd := filepath.Join(dir, "bd")
+	writeUITestFile(t, bd, `#!/bin/sh
+test "$1 $2 $3" = "--readonly --sandbox --json" || exit 9
+shift 3
+case "$*" in
+  'list --all --limit=0 --brief')
+    printf '%s\n' '[
+      {"id":"local-e4","title":"Epic 4","issue_type":"epic","status":"open","created_at":"2026-10-04T09:00:00Z"},
+      {"id":"local-e3","title":"Epic 3","issue_type":"epic","status":"open","created_at":"2026-10-03T09:00:00Z","dependencies":[{"depends_on_id":"local-e4","type":"blocks"}]},
+      {"id":"local-e2","title":"Epic 2","issue_type":"epic","status":"open","created_at":"2026-10-02T09:00:00Z","dependencies":[{"depends_on_id":"local-e4","type":"related"}]},
+      {"id":"local-e1","title":"Epic 1","issue_type":"epic","status":"open","created_at":"2026-10-01T09:00:00Z"},
+      {"id":"local-e5","title":"Undated epic","issue_type":"epic","status":"open"},
+      {"id":"local-e3.1","title":"Child","parent":"local-e3","status":"closed"}
+    ]' ;;
+  'show --brief-deps --include-dependents --id=local-e3')
+    printf '%s\n' '[{"id":"local-e3","title":"Epic 3","issue_type":"epic","status":"open"}]' ;;
+  'list --all --limit=0 --parent=local-e3')
+    printf '%s\n' '[
+      {"id":"local-e3.3","title":"Third","parent":"local-e3","status":"open","created_at":"2026-10-03T09:00:00Z"},
+      {"id":"local-e3.2","title":"Second","parent":"local-e3","status":"open","created_at":"2026-10-02T09:00:00Z"},
+      {"id":"local-e3.1","title":"First","parent":"local-e3","status":"open","created_at":"2026-10-01T09:00:00Z","dependencies":[{"depends_on_id":"local-e3.2","type":"blocks"}]}
+    ]' ;;
+  'ready --limit=0 --parent=local-e3')
+    printf '%s\n' '[{"id":"local-e3.2","title":"Second","status":"open"},{"id":"local-e3.3","title":"Third","status":"open"}]' ;;
+  'list --limit=0 --status=open,in_progress,blocked,deferred')
+    printf '%s\n' '[
+      {"id":"local-3","title":"Newest","status":"open","created_at":"2026-10-03T09:00:00Z"},
+      {"id":"local-2","title":"Middle prereq","status":"open","created_at":"2026-10-02T09:00:00Z"},
+      {"id":"local-1","title":"Oldest dependent","status":"open","created_at":"2026-10-01T09:00:00Z","dependencies":[{"depends_on_id":"local-2","type":"blocks"}]}
+    ]' ;;
+  'ready --limit=0')
+    printf '%s\n' '[
+      {"id":"local-r2","title":"Newer ready","status":"open","created_at":"2026-10-02T09:00:00Z"},
+      {"id":"local-r1","title":"Older ready","status":"open","created_at":"2026-10-01T09:00:00Z"}
+    ]' ;;
+  'blocked')
+    printf '%s\n' '[
+      {"id":"local-b1","title":"Oldest blocked by b2","status":"open","created_at":"2026-10-01T09:00:00Z","blocked_by":["local-b2"]},
+      {"id":"local-b2","title":"Newer blocked by r1","status":"open","created_at":"2026-10-02T09:00:00Z","blocked_by":["local-r1"]},
+      {"id":"local-b3","title":"Independent blocked","status":"open","created_at":"2026-10-03T09:00:00Z","blocked_by":["local-r2"]}
+    ]' ;;
+  'search --limit=0 --query=work')
+    printf '%s\n' '[
+      {"id":"local-s3","title":"Work 3","status":"open","created_at":"2026-10-03T09:00:00Z"},
+      {"id":"local-s2","title":"Work 2","status":"open","created_at":"2026-10-02T09:00:00Z"},
+      {"id":"local-s1","title":"Work 1","status":"open","created_at":"2026-10-01T09:00:00Z","dependencies":[{"depends_on_id":"local-s2","type":"blocks"}]}
+    ]' ;;
+  *) exit 9 ;;
+esac
+`)
+	if err := os.Chmod(bd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	handler := newHandler(fakeReader{}, Options{}, &taskTracker{workspace: dir, executable: bd, identity: taskIdentity{Prefix: "local"}})
+
+	for _, tc := range []struct {
+		target string
+		want   []string
+	}{
+		{"/tasks/list?view=epics", []string{"local-e1", "local-e2", "local-e4", "local-e3", "local-e5"}},
+		{"/tasks/list?view=outstanding", []string{"local-2", "local-1", "local-3"}},
+		{"/tasks/list?view=ready", []string{"local-r1", "local-r2"}},
+		{"/tasks/list?view=blocked", []string{"local-b2", "local-b1", "local-b3"}},
+		{"/tasks/list?query=work", []string{"local-s2", "local-s1", "local-s3"}},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			response := request(handler, http.MethodGet, APIPrefix+tc.target)
+			var result struct {
+				Issues []taskRow `json:"issues"`
+			}
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+				t.Fatalf("got %d %s", response.Code, response.Body.String())
+			}
+			var got []string
+			for _, row := range result.Issues {
+				got = append(got, row.ID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("%s order = %v, want %v", tc.target, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("/tasks/epic?id=local-e3", func(t *testing.T) {
+		response := request(handler, http.MethodGet, APIPrefix+"/tasks/epic?id=local-e3")
+		var result struct {
+			Children []taskRow `json:"children"`
+			ReadyIDs []string  `json:"ready_ids"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+			t.Fatalf("got %d %s", response.Code, response.Body.String())
+		}
+		var got []string
+		for _, row := range result.Children {
+			got = append(got, row.ID)
+		}
+		want := []string{"local-e3.2", "local-e3.1", "local-e3.3"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("epic children order = %v, want %v", got, want)
+		}
+		if !slices.Equal(result.ReadyIDs, []string{"local-e3.2", "local-e3.3"}) {
+			t.Fatalf("ready_ids = %v, want [local-e3.2 local-e3.3]", result.ReadyIDs)
+		}
+	})
 }

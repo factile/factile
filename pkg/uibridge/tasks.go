@@ -172,34 +172,17 @@ func (t *taskTracker) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rows, err := readTaskRows[taskRow](ctx, t, args...)
+	rawRows, err := readTaskRows[taskChild](ctx, t, args...)
 	if err != nil {
 		writeTaskReadFailure(w)
 		return
 	}
-	switch view {
-	case "blocked":
-		t.describeBlockers(ctx, rows, rows)
-	case "ready":
-		blocked, err := readTaskRows[taskRow](ctx, t, "blocked")
-		neededBy := make(map[string][]taskReference)
-		for _, issue := range blocked {
-			for _, id := range issue.BlockedBy {
-				neededBy[id] = append(neededBy[id], issue.taskReference)
-			}
+	var rows []taskRow
+	if view == "closed" {
+		rows = make([]taskRow, len(rawRows))
+		for i, row := range rawRows {
+			rows[i] = row.taskRow
 		}
-		for i := range rows {
-			rows[i].NeededBy = neededBy[rows[i].ID]
-			rows[i].ReadinessUnavailable = err != nil
-		}
-		if query.Get("filter") == "needed" {
-			if err != nil {
-				writeTaskReadFailure(w)
-				return
-			}
-			rows = slices.DeleteFunc(rows, func(row taskRow) bool { return len(row.NeededBy) == 0 })
-		}
-	case "closed":
 		closedAt := func(row taskRow) time.Time {
 			if row.ClosedAt == nil {
 				return time.Time{}
@@ -209,6 +192,31 @@ func (t *taskTracker) list(w http.ResponseWriter, r *http.Request) {
 		slices.SortStableFunc(rows, func(a, b taskRow) int {
 			return closedAt(b).Compare(closedAt(a))
 		})
+	} else {
+		rows = orderTaskRows(rawRows)
+		switch view {
+		case "blocked":
+			t.describeBlockers(ctx, rows, rows)
+		case "ready":
+			blocked, err := readTaskRows[taskRow](ctx, t, "blocked")
+			neededBy := make(map[string][]taskReference)
+			for _, issue := range blocked {
+				for _, id := range issue.BlockedBy {
+					neededBy[id] = append(neededBy[id], issue.taskReference)
+				}
+			}
+			for i := range rows {
+				rows[i].NeededBy = neededBy[rows[i].ID]
+				rows[i].ReadinessUnavailable = err != nil
+			}
+			if query.Get("filter") == "needed" {
+				if err != nil {
+					writeTaskReadFailure(w)
+					return
+				}
+				rows = slices.DeleteFunc(rows, func(row taskRow) bool { return len(row.NeededBy) == 0 })
+			}
+		}
 	}
 	writeJSON(w, map[string]any{"issues": rows})
 }
@@ -220,13 +228,13 @@ func (t *taskTracker) epics(ctx context.Context) ([]taskRow, error) {
 		return nil, err
 	}
 	progress := make(map[string]epicProgress)
-	rows := []taskRow{}
+	epics := []taskChild{}
 	for _, issue := range issues {
 		if !t.localID(issue.ID) {
 			continue
 		}
 		if issue.Type == "epic" {
-			rows = append(rows, issue.taskRow)
+			epics = append(epics, issue)
 		}
 		if issue.Parent != "" {
 			count := progress[issue.Parent]
@@ -237,11 +245,11 @@ func (t *taskTracker) epics(ctx context.Context) ([]taskRow, error) {
 			progress[issue.Parent] = count
 		}
 	}
-	for i := range rows {
-		count := progress[rows[i].ID]
-		rows[i].EpicProgress = &count
+	for i := range epics {
+		count := progress[epics[i].ID]
+		epics[i].EpicProgress = &count
 	}
-	return rows, nil
+	return orderTaskRows(epics), nil
 }
 
 var taskIDPattern = regexp.MustCompile(`^[[:alnum:]_-]+(\.[[:alnum:]_-]+)*$`)
@@ -424,7 +432,7 @@ func (t *taskTracker) epic(w http.ResponseWriter, r *http.Request) {
 	direct := slices.DeleteFunc(children, func(child taskChild) bool {
 		return child.Parent != issue.ID || !t.localID(child.ID)
 	})
-	ordered := orderEpicChildren(direct)
+	ordered := orderTaskRows(direct)
 	readyIDs := []string{}
 	for _, child := range ordered {
 		if readyByID[child.ID] {
@@ -434,35 +442,69 @@ func (t *taskTracker) epic(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"epic": issue, "children": ordered, "ready_ids": readyIDs})
 }
 
-func orderEpicChildren(children []taskChild) []taskRow {
-	index := make(map[string]int, len(children))
-	for i, child := range children {
-		index[child.ID] = i
+func compareCreatedAt(a, b *time.Time) int {
+	aDated := a != nil && !a.IsZero()
+	bDated := b != nil && !b.IsZero()
+	switch {
+	case aDated && bDated:
+		return a.Compare(*b)
+	case aDated:
+		return -1
+	case bDated:
+		return 1
+	default:
+		return 0
 	}
-	pending := make([]int, len(children))
-	dependents := make([][]int, len(children))
-	for i, child := range children {
-		for _, relation := range child.Dependencies {
-			if prerequisite, exists := index[relation.ID]; exists && relation.Type == "blocks" {
-				pending[i]++
-				dependents[prerequisite] = append(dependents[prerequisite], i)
+}
+
+func orderTaskRows(items []taskChild) []taskRow {
+	sorted := slices.Clone(items)
+	slices.SortStableFunc(sorted, func(a, b taskChild) int {
+		return compareCreatedAt(a.CreatedAt, b.CreatedAt)
+	})
+
+	index := make(map[string]int, len(sorted))
+	for i, item := range sorted {
+		if _, exists := index[item.ID]; !exists {
+			index[item.ID] = i
+		}
+	}
+	pending := make([]int, len(sorted))
+	dependents := make([][]int, len(sorted))
+	for i, item := range sorted {
+		seen := make(map[int]bool)
+		addPrerequisite := func(id string) {
+			prerequisite, exists := index[id]
+			if !exists || seen[prerequisite] {
+				return
 			}
+			seen[prerequisite] = true
+			pending[i]++
+			dependents[prerequisite] = append(dependents[prerequisite], i)
+		}
+		for _, relation := range item.Dependencies {
+			if relation.Type == "blocks" {
+				addPrerequisite(relation.ID)
+			}
+		}
+		for _, id := range item.BlockedBy {
+			addPrerequisite(id)
 		}
 	}
 
-	// Take the first available row in the original Beads order at each step.
-	ordered := make([]taskRow, 0, len(children))
+	// Pick the earliest-created unblocked row at each step.
+	ordered := make([]taskRow, 0, len(sorted))
 	for i := slices.Index(pending, 0); i >= 0; i = slices.Index(pending, 0) {
-		ordered = append(ordered, children[i].taskRow)
+		ordered = append(ordered, sorted[i].taskRow)
 		pending[i] = -1
 		for _, dependent := range dependents[i] {
 			pending[dependent]--
 		}
 	}
-	// Keep every row visible if the tracker contains a dependency cycle.
+	// Keep every row visible in deterministic oldest-first order if a cycle exists.
 	for i, count := range pending {
 		if count > 0 {
-			ordered = append(ordered, children[i].taskRow)
+			ordered = append(ordered, sorted[i].taskRow)
 		}
 	}
 	return ordered

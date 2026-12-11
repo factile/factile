@@ -92,7 +92,7 @@ curl -fsS "$ROOT_URL/api/local/v1/reader/validate?path=%2Fguides%2Fonboarding" >
 
 grep -q '"mode":"reader"' "$TMP_ROOT/reader-capabilities.json"
 grep -q '"patch":false' "$TMP_ROOT/reader-capabilities.json"
-grep -q '"title":"Local Factile workspace"' "$TMP_ROOT/source.json"
+grep -q '"title":"Workspace"' "$TMP_ROOT/source.json"
 grep -Fq "$FIXTURE_ROOT" "$TMP_ROOT/source.json"
 grep -q '"id":"support"' "$TMP_ROOT/views.json"
 grep -q '"id":"support"' "$TMP_ROOT/view.json"

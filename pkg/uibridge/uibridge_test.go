@@ -922,3 +922,211 @@ func TestReviewBridgeUsesActualProcessAndRevision(t *testing.T) {
 		t.Fatalf("review filter: %s", search.Body.String())
 	}
 }
+
+type summaryOverrideReader struct {
+	fakeReader
+	summary factile.SummaryResult
+}
+
+func (r summaryOverrideReader) Summary(ctx context.Context) (factile.SummaryResult, error) {
+	_ = ctx
+	return r.summary, nil
+}
+
+func TestHumanizeRepoName(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"factile", "Factile"},
+		{"factile-cli", "Factile CLI"},
+		{"factile-ui", "Factile UI"},
+		{"factile-cloud", "Factile Cloud"},
+		{"factile-server", "Factile Server"},
+		{"factile-contracts", "Factile Contracts"},
+		{"senseid_bff_api", "Senseid BFF API"},
+		{"okf-mcp-sdk", "OKF MCP SDK"},
+		{"my_ai_db_ux", "My AI DB UX"},
+		{"GraphQL-server", "GraphQL Server"},
+		{"iOS_app", "iOS App"},
+		{"  factile   cli  ", "Factile CLI"},
+		{"---___", ""},
+		{"", ""},
+	} {
+		if got := humanizeRepoName(tc.raw); got != tc.want {
+			t.Errorf("humanizeRepoName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestSourceHandlerDerivesHumanFriendlyRepoName(t *testing.T) {
+	t.Setenv("PATH", "/nonexistent")
+
+	t.Run("distinct repo directories with identical or omitted bundle titles", func(t *testing.T) {
+		base := t.TempDir()
+		for _, tc := range []struct {
+			dir  string
+			want string
+		}{
+			{"factile", "Factile"},
+			{"factile-cli", "Factile CLI"},
+			{"factile-ui", "Factile UI"},
+			{"factile-cloud", "Factile Cloud"},
+			{"factile-server", "Factile Server"},
+			{"factile-contracts", "Factile Contracts"},
+		} {
+			repoDir := filepath.Join(base, tc.dir)
+			docsDir := filepath.Join(repoDir, "docs")
+			writeUITestFile(t, filepath.Join(repoDir, ".git", "HEAD"), "ref: refs/heads/main\n")
+			writeUIWorkspaceManifest(t, repoDir, "docs")
+			writeUIBundleManifest(t, docsDir, "docs")
+			writeUIConcept(t, filepath.Join(docsDir, "overview.md"), "Overview")
+
+			handler := NewHandler(factile.NewWorkspace(factile.WorkspaceOptions{Workspace: repoDir}), Options{})
+			response := request(handler, http.MethodGet, APIPrefix+"/source")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s source status = %d body=%s", tc.dir, response.Code, response.Body.String())
+			}
+			var decoded struct {
+				Source struct {
+					Title       string `json:"title"`
+					Description string `json:"description"`
+					Metadata    struct {
+						Repository string `json:"repository"`
+					} `json:"metadata"`
+				} `json:"source"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Source.Title != tc.want {
+				t.Errorf("%s title = %q, want %q", tc.dir, decoded.Source.Title, tc.want)
+			}
+			if decoded.Source.Description != repoDir {
+				t.Errorf("%s description = %q, want %q", tc.dir, decoded.Source.Description, repoDir)
+			}
+			if decoded.Source.Metadata.Repository != tc.dir {
+				t.Errorf("%s repository = %q, want %q", tc.dir, decoded.Source.Metadata.Repository, tc.dir)
+			}
+		}
+	})
+
+	t.Run("nested workspace inside git repository or worktree", func(t *testing.T) {
+		base := t.TempDir()
+		repoDir := filepath.Join(base, "factile-cli")
+		nestedWorkspace := filepath.Join(repoDir, "docs")
+		if err := os.MkdirAll(nestedWorkspace, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeUITestFile(t, filepath.Join(repoDir, ".git"), "gitdir: /tmp/git/worktrees/factile-cli\n")
+		writeUICombinedWorkspace(t, nestedWorkspace)
+
+		handler := NewHandler(factile.NewWorkspace(factile.WorkspaceOptions{WorkDir: nestedWorkspace}), Options{})
+		response := request(handler, http.MethodGet, APIPrefix+"/source")
+		if response.Code != http.StatusOK {
+			t.Fatalf("nested source status = %d body=%s", response.Code, response.Body.String())
+		}
+		var decoded struct {
+			Source struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			} `json:"source"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Source.Title != "Factile CLI" {
+			t.Fatalf("nested title = %q, want Factile CLI", decoded.Source.Title)
+		}
+		if decoded.Source.Description != nestedWorkspace {
+			t.Fatalf("nested description = %q, want %q", decoded.Source.Description, nestedWorkspace)
+		}
+	})
+
+	t.Run("ignores empty ancestor .git directories and preserves distinct nested workspace names", func(t *testing.T) {
+		base := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(base, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		workspace := filepath.Join(base, "my-workspace")
+		writeUICombinedWorkspace(t, workspace)
+
+		handler := NewHandler(factile.NewWorkspace(factile.WorkspaceOptions{Workspace: workspace}), Options{})
+		response := request(handler, http.MethodGet, APIPrefix+"/source")
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+		}
+		var decoded struct {
+			Source struct {
+				Title string `json:"title"`
+			} `json:"source"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Source.Title != "My Workspace" {
+			t.Fatalf("title = %q, want My Workspace", decoded.Source.Title)
+		}
+	})
+
+	t.Run("standalone OKF bundle metadata title takes precedence", func(t *testing.T) {
+		reader := summaryOverrideReader{
+			summary: factile.SummaryResult{
+				Workspace: factile.WorkspaceSummary{WorkspaceDir: "/tmp/factile-cli"},
+				Sources: []factile.Mount{{
+					MountPath:   "/",
+					Title:       "Standalone Guide Bundle",
+					Description: "Portable bundle description",
+					BundleMetadata: &vfs.BundleMetadata{
+						Title:  "Standalone Guide Bundle",
+						Origin: "index.md",
+					},
+				}},
+			},
+		}
+		response := request(NewHandler(reader, Options{}), http.MethodGet, APIPrefix+"/source")
+		if response.Code != http.StatusOK {
+			t.Fatalf("standalone status = %d body=%s", response.Code, response.Body.String())
+		}
+		var decoded struct {
+			Source struct {
+				Title       string `json:"title"`
+				Description string `json:"description"`
+			} `json:"source"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Source.Title != "Standalone Guide Bundle" {
+			t.Fatalf("standalone title = %q, want Standalone Guide Bundle", decoded.Source.Title)
+		}
+		if decoded.Source.Description != "Portable bundle description" {
+			t.Fatalf("standalone description = %q, want Portable bundle description", decoded.Source.Description)
+		}
+	})
+
+	t.Run("falls back when workspace dir has no meaningful name", func(t *testing.T) {
+		for _, dir := range []string{"", "/", ".", "/---"} {
+			reader := summaryOverrideReader{
+				summary: factile.SummaryResult{
+					Workspace: factile.WorkspaceSummary{WorkspaceDir: dir},
+				},
+			}
+			response := request(NewHandler(reader, Options{}), http.MethodGet, APIPrefix+"/source")
+			if response.Code != http.StatusOK {
+				t.Fatalf("dir %q status = %d body=%s", dir, response.Code, response.Body.String())
+			}
+			var decoded struct {
+				Source struct {
+					Title string `json:"title"`
+				} `json:"source"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if decoded.Source.Title != defaultWorkspaceTitle {
+				t.Errorf("dir %q title = %q, want %q", dir, decoded.Source.Title, defaultWorkspaceTitle)
+			}
+		}
+	})
+}

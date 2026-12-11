@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/factile/factile/pkg/factile"
 )
@@ -258,6 +261,160 @@ func capabilitiesHandler(opts Options, drafts bool, tasks *taskTracker) http.Han
 	}
 }
 
+const defaultWorkspaceTitle = "Local Factile workspace"
+
+var displayAcronyms = map[string]string{
+	"ai":    "AI",
+	"api":   "API",
+	"aws":   "AWS",
+	"bff":   "BFF",
+	"cd":    "CD",
+	"ci":    "CI",
+	"cli":   "CLI",
+	"css":   "CSS",
+	"db":    "DB",
+	"dns":   "DNS",
+	"gcp":   "GCP",
+	"html":  "HTML",
+	"http":  "HTTP",
+	"https": "HTTPS",
+	"id":    "ID",
+	"ids":   "IDs",
+	"js":    "JS",
+	"jwt":   "JWT",
+	"llm":   "LLM",
+	"mcp":   "MCP",
+	"ml":    "ML",
+	"oidc":  "OIDC",
+	"okf":   "OKF",
+	"rbac":  "RBAC",
+	"rpc":   "RPC",
+	"sdk":   "SDK",
+	"sql":   "SQL",
+	"ssh":   "SSH",
+	"sso":   "SSO",
+	"tls":   "TLS",
+	"ts":    "TS",
+	"ui":    "UI",
+	"uri":   "URI",
+	"url":   "URL",
+	"ux":    "UX",
+}
+
+var genericWorkspaceDirNames = map[string]bool{
+	"doc":       true,
+	"docs":      true,
+	"kb":        true,
+	"knowledge": true,
+	"wiki":      true,
+}
+
+func localWorkspaceDisplayName(workspaceDir string) (string, string) {
+	trimmed := strings.TrimSpace(workspaceDir)
+	if trimmed == "" {
+		return "", ""
+	}
+	clean := filepath.Clean(trimmed)
+	rawName := meaningfulDirBase(clean)
+	if rawName == "" {
+		return "", ""
+	}
+	if !isGitRepoDir(clean) && genericWorkspaceDirNames[strings.ToLower(rawName)] {
+		if repoRoot := findNearestGitRoot(filepath.Dir(clean)); repoRoot != "" {
+			if base := meaningfulDirBase(repoRoot); base != "" {
+				rawName = base
+			}
+		}
+	}
+	title := humanizeRepoName(rawName)
+	if title == "" {
+		return "", ""
+	}
+	return title, rawName
+}
+
+func meaningfulDirBase(dir string) string {
+	if dir == "" || dir == "." || dir == ".." {
+		return ""
+	}
+	base := filepath.Base(dir)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) || base == "/" {
+		return ""
+	}
+	return base
+}
+
+func isGitRepoDir(dir string) bool {
+	gitPath := filepath.Join(dir, ".git")
+	info, err := os.Stat(gitPath)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		headInfo, headErr := os.Stat(filepath.Join(gitPath, "HEAD"))
+		return headErr == nil && !headInfo.IsDir()
+	}
+	data, err := os.ReadFile(gitPath)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(string(data)), "gitdir:")
+}
+
+func findNearestGitRoot(startDir string) string {
+	dir := startDir
+	for {
+		if isGitRepoDir(dir) {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+func humanizeRepoName(raw string) string {
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '-' || r == '_' || unicode.IsSpace(r)
+	})
+	if len(tokens) == 0 {
+		return ""
+	}
+	words := make([]string, 0, len(tokens))
+	for _, token := range tokens {
+		if word := humanizeWord(token); word != "" {
+			words = append(words, word)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func humanizeWord(word string) string {
+	hasUpper, hasLower := false, false
+	for _, r := range word {
+		if unicode.IsUpper(r) {
+			hasUpper = true
+		} else if unicode.IsLower(r) {
+			hasLower = true
+		}
+	}
+	if hasUpper && hasLower {
+		return word
+	}
+	lower := strings.ToLower(word)
+	if acronym, ok := displayAcronyms[lower]; ok {
+		return acronym
+	}
+	runes := []rune(lower)
+	if len(runes) == 0 {
+		return ""
+	}
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
+}
+
 func sourceHandler(ws readerWorkspace, opts Options) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireGet(w, r) {
@@ -272,11 +429,19 @@ func sourceHandler(ws readerWorkspace, opts Options) http.HandlerFunc {
 			writeError(w, errorStatus(err), err)
 			return
 		}
+		title, rawName := localWorkspaceDisplayName(summary.Workspace.WorkspaceDir)
+		if title == "" {
+			title = defaultWorkspaceTitle
+		}
+		metadata := map[string]any{"workspace": summary.Workspace, "sources": summary.Sources}
+		if rawName != "" {
+			metadata["repository"] = rawName
+		}
 		source := map[string]any{
-			"title":       "Local Factile workspace",
+			"title":       title,
 			"description": summary.Workspace.WorkspaceDir,
 			"writable":    opts.Curator,
-			"metadata":    map[string]any{"workspace": summary.Workspace, "sources": summary.Sources},
+			"metadata":    metadata,
 		}
 		for _, root := range summary.Sources {
 			if root.MountPath != "/" || root.BundleMetadata == nil {
