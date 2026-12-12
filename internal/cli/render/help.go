@@ -87,10 +87,10 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "ui [--port <port>] [--no-open] [--dev-assets <url>]", description: "Serve the local browser reader"},
 		}},
 		{title: "Curator commands", items: []helpItem{
-			{command: "mount <source> <mount-path> [--ref <ref> | --revision <40-hex-sha1>] [--writable] [--read-only]", description: "Mount a local path or Git remote read-only by default"},
-			{command: "refresh <mount-path>", description: "Immediately check and refresh one Git mount"},
+			{command: "mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable] [--read-only]", description: "Mount a local path, Git remote, or hosted factile:// source read-only by default"},
+			{command: "refresh <mount-path>", description: "Immediately check and refresh one Git or hosted Factile mount"},
 			{command: "unmount <mount-path>", description: "Remove a path mount descriptor"},
-			{command: "mounts", description: "List mounts and cached Git source status"},
+			{command: "mounts", description: "List mounts and cached remote source status"},
 			{command: "view list", description: "List views"},
 			{command: "view inspect <id>", description: "Inspect a view"},
 			{command: "view set <id> --title <title> --path <path>", description: "Create or replace a view"},
@@ -116,6 +116,7 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "auth login [--server <url>] [--org <slug>]", description: "Sign in to Factile Cloud using Device Flow"},
 			{command: "auth status [--server <url>]", description: "Show current Factile Cloud login status"},
 			{command: "auth logout [--server <url>]", description: "Revoke session and remove stored credentials"},
+			{command: "publish [bundle-dir] --to factile://<pub>/<bundle>", description: "Validate, package, and publish a bundle to Factile Cloud"},
 		}},
 		{title: "Agents and MCP", items: []helpItem{
 			{command: "skill install codex --scope repo|user", description: "Advanced agent guidance reconfiguration"},

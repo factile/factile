@@ -364,6 +364,8 @@ func runCommand(ctx context.Context, ws factile.Workspace, args []string, global
 		return runView(ctx, ws, args[1:], global, stdout)
 	case "auth":
 		return runAuth(ctx, args[1:], global, stdout, stderr)
+	case "publish":
+		return runPublish(ctx, args, global, stdout)
 	case "skill":
 		return runSkill(ctx, args[1:], global, stdout)
 	case "mcp":
@@ -2216,11 +2218,11 @@ func exitCode(code string) int {
 	switch code {
 	case factile.ErrInvalidPath, factile.ErrUnsupportedCommand, factile.ErrInvalidPatch:
 		return 2
-	case factile.ErrValidationFailed, factile.ErrOKFParse:
+	case factile.ErrValidationFailed, factile.ErrOKFParse, "okf_validation_failed", "secret_detected", "unsafe_symlink", "unsafe_archive_path", "unsupported_artifact", "invalid_visibility_transition", "revision_not_ready":
 		return 3
-	case factile.ErrMountNotFound, factile.ErrNoActiveWorkspace, factile.ErrInvalidWorkspace, factile.ErrInvalidBundle, factile.ErrAmbiguousTarget, factile.ErrConceptNotFound, factile.ErrPathIsNotBundle, factile.ErrPathIsNotConcept:
+	case factile.ErrMountNotFound, factile.ErrNoActiveWorkspace, factile.ErrInvalidWorkspace, factile.ErrInvalidBundle, factile.ErrAmbiguousTarget, factile.ErrConceptNotFound, factile.ErrPathIsNotBundle, factile.ErrPathIsNotConcept, "publisher_not_found", "bundle_not_found", "revision_not_found":
 		return 4
-	case factile.ErrConceptAlreadyExist, factile.ErrPathAlreadyExists, factile.ErrRevisionRequired, factile.ErrRevisionMismatch, factile.ErrSectionNotFound, factile.ErrSectionAmbiguous, factile.ErrTextNotFound, factile.ErrTextAmbiguous:
+	case factile.ErrConceptAlreadyExist, factile.ErrPathAlreadyExists, factile.ErrRevisionRequired, factile.ErrRevisionMismatch, factile.ErrSectionNotFound, factile.ErrSectionAmbiguous, factile.ErrTextNotFound, factile.ErrTextAmbiguous, "publisher_already_exists", "bundle_already_exists", "idempotency_key_conflict":
 		return 5
 	case factile.ErrSourceReadOnly, factile.ErrUnsafeSourcePath, factile.ErrUnsupportedSource, factile.ErrRemoteSourceUnavailable, factile.ErrRevisionNotAvailable, factile.ErrAuthRequired, factile.ErrPermissionDenied, factile.ErrEntitlementDenied, factile.ErrRateLimited, factile.ErrSourceNotFound, factile.ErrAmbiguousSource, factile.ErrInvalidSourceURI, factile.ErrInvalidSourceSelector, factile.ErrCacheMiss:
 		return 6
