@@ -36,9 +36,9 @@ read-only Git sources, and hosted `factile://` sources.
 - Keep CLI and MCP as thin adapters over the core workspace API.
 - Keep local and read-only Git workspaces 100% functional offline without any account or network connection. Support hosted `factile://` authentication (`factile auth`), read-only remote mounts (`factile mount factile://...` + `factile refresh`), and bundle publishing (`factile publish`) using user-scoped credentials stored strictly outside workspace files. Do not add writable Git, billing/subscriptions, marketplace search, or hosted MCP/ChatGPT connectors to the CLI.
 - Public knowledge operations use virtual Factile paths, for example `/product-docs/workflows/invoice-import`.
-- Mount commands accept local source paths and native Git remote syntax; `git+` remains compatibility syntax rather than a requirement.
-- Every explicit mount defaults to read-only. Only local mounts may opt into `--writable`; Git mounts are always read-only and the workspace root bundle remains writable in curator mode.
-- Floating Git sources check at most once per 24 hours unless explicitly refreshed. Generated cache state stays under the workspace's `.factile/cache/` directory.
+- Mount commands accept local source paths, native Git remote syntax (`git+` remains compatibility syntax), and hosted `factile://<publisher>/<source>` URIs.
+- Every explicit mount defaults to read-only. Only local mounts may opt into `--writable`; Git and hosted `factile://` mounts are always read-only and the workspace root bundle remains writable in curator mode.
+- Floating Git sources check at most once per 24 hours unless explicitly refreshed; hosted `factile://` sources cache immutable revisions under `.factile/cache/remote/<mount-key>/<revision>/` and refresh on TTL or explicit `factile refresh`. Generated cache state stays under the workspace's `.factile/cache/` directory.
 - JSON output is the stable agent contract.
 - Text output is presentation only.
 - Preserve human-readable Markdown.
@@ -61,7 +61,10 @@ internal/cli/
 pkg/factile/
 pkg/mcpserver/
 pkg/vfs/
+pkg/cloudauth/
 pkg/gitsource/
+pkg/publisher/
+pkg/remotesource/
 pkg/storage/
 pkg/okf/
 pkg/search/
@@ -103,13 +106,18 @@ factile rename <old-path> <new-path> --rev <rev>
 factile delete <document-path> --rev <rev>
 factile deprecate <document-path> --rev <rev> --reason <text>
 
-factile mount <source> <mount-path> [--ref <ref> | --revision <40-hex-sha1>] [--writable]
+factile mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable]
 factile refresh <mount-path>
 factile unmount <mount-path>
 factile mounts
 factile view list|inspect|set|delete
 factile bundle find [path]
 factile bundle inspect <source>
+
+factile auth login [--server <url>] [--org <slug>] [--no-browser]
+factile auth status [--server <url>]
+factile auth logout [--server <url>]
+factile publish [bundle-dir] --to factile://<publisher>/<bundle> [--channel stable] [--visibility private|public] [--dry-run]
 
 factile mcp serve --stdio
 ```

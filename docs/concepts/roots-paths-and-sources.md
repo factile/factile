@@ -110,13 +110,14 @@ docs/
 ```
 
 The descriptor records a source bundle, writability, optional display metadata,
-and an optional Git ref or exact revision. Relative local sources resolve from
-the descriptor directory. Descriptors outside the root bundle do not compose
-the workspace.
+and an optional Git or hosted Factile ref or exact revision. Relative local
+sources resolve from the descriptor directory. Descriptors outside the root
+bundle do not compose the workspace.
 
 Every explicit mount defaults to read-only. A local bundle can opt into writes;
-a Git source cannot. Workspace containment is not visibility: mounting is the
-only operation that projects a secondary bundle into the logical tree.
+Git and hosted `factile://` sources cannot. Workspace containment is not
+visibility: mounting is the only operation that projects a secondary bundle
+into the logical tree.
 
 ## Git bundle selection
 
@@ -166,7 +167,23 @@ Initial selection failures do not create or replace a mount descriptor.
 Credentials come from Git credential helpers, an OS keychain, SSH agent/key, or
 the process environment. They never belong in `factile.toml`,
 `factile.views.toml`, `<name>.mount.toml`, `.factile/` state, status, logs, or
-errors. Hosted Factile authentication is not implemented by this layout.
+errors.
+
+## Hosted Factile sources and credentials
+
+Hosted `factile://<publisher>/<source>` mounts resolve over the Remote Source
+REST Contract v1 and cache immutable revisions under
+`.factile/cache/remote/<mount-key>/<revision>/`. Like Git mounts, hosted
+sources are always read-only, keep `.factile/cache/` ignored, and never place
+credentials in `<name>.mount.toml` or workspace files.
+
+Public hosted sources work anonymously. Private hosted sources use user-scoped
+Device Flow credentials created by `factile auth login` (stored in the OS
+keychain or `0600` `~/.config/factile/credentials.json`) or `FACTILE_TOKEN` in
+CI. `factile refresh <mount-path>` advances mutable `--ref` channels to newly
+promoted revisions while pinned `--revision` mounts stay immutable. Revoking a
+grant in Factile Cloud causes subsequent CLI remote calls to fail closed with
+`auth_required`.
 
 ## Views
 
@@ -194,17 +211,21 @@ not take a view.
 ## Contextual and stateless commands
 
 Reader, curator, writer, mount, refresh, view, UI, MCP, and status operations
-require a workspace. The current workspace-free operations are explicitly
-physical and require a valid bundle manifest:
+require a workspace. Workspace-free commands include:
 
 ```bash
 factile bundle find ./some-directory
 factile bundle inspect ./some-bundle
+factile bundle inspect factile://publisher/source
+factile auth login
+factile auth status
+factile auth logout
+factile publish ./some-bundle --to factile://publisher/source
 ```
 
-They find or inspect physical bundles without establishing a logical `/` or
-creating workspace state. Raw OKF validity remains independent of a Factile
-bundle manifest.
+They inspect bundles, manage user-scoped authentication, or publish an explicit
+bundle directory without establishing a logical `/` or creating workspace
+state. Raw OKF validity remains independent of a Factile bundle manifest.
 
 ## Revisions
 

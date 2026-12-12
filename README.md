@@ -21,12 +21,14 @@ The tagged v0.6.0 release already includes Root Layout v2, but predates the
 human-first repeatable init reconciler documented here. Build the current source
 to use that newer init behavior until a later release is available.
 
-Factile reads one workspace's root bundle and explicitly mounted bundles, and
-can materialize read-only Git repositories into a generated per-workspace
-cache. It does
-not implement hosted `factile://` source resolution, hosted MCP, subscriptions,
-billing, auth products, marketplace search, publisher portals, remote caches,
-or cloud sync in this repository.
+Factile reads one workspace's root bundle and explicitly mounted bundles,
+materializes read-only Git repositories and hosted `factile://` sources into a
+generated per-workspace cache, authenticates with Factile Cloud via RFC 8628
+Device Flow (`factile auth`), and validates/publishes local OKF bundles with
+`factile publish`. Local and Git workspaces remain 100% functional offline
+without any account or network connection. Writable Git, billing/subscriptions,
+marketplace search, and hosted MCP/ChatGPT connectors are not implemented in
+this repository.
 
 Public user and contributor guidance lives in this README, `docs/`, command
 help, and self-contained implementation tests. Building, testing, installing,
@@ -273,15 +275,17 @@ factile mount ./reference /reference
 factile mount ./working-notes /working-notes --writable
 factile mount https://github.com/senseware/coding-practice.git /coding
 factile mount git@github.com:senseware/coding-practice.git /coding-ssh --ref main
+factile mount factile://acme/handbook /company --ref stable
 factile mounts
 factile list /reference
 factile list /coding
+factile list /company
 ```
 
 Every explicit mount is read-only by default. Only a local bundle can opt into
-writes with `--writable`; Git mounts are always read-only. The implicit root
-bundle at `/` remains writable in curator mode. `--read-only` remains
-accepted as a deprecated compatibility flag.
+writes with `--writable`; Git and hosted `factile://` mounts are always
+read-only. The implicit root bundle at `/` remains writable in curator mode.
+`--read-only` remains accepted as a deprecated compatibility flag.
 
 Native `https://`, `http://`, `ssh://`, `git://`, `file://`, and SCP-style
 `user@host:path` Git remotes are accepted as written. A single `git+` prefix is
@@ -303,8 +307,58 @@ factile status
 
 `factile mounts` and `factile status` inspect cached source state without
 fetching. If a refresh fails after a successful acquisition, readers keep using
-the last snapshot and report it as stale. Without a usable snapshot, the read
-fails with `remote_source_unavailable`.
+the last snapshot and report it as stale (authentication or permission failures
+fail closed). Without a usable snapshot, the read fails with
+`remote_source_unavailable` (or `auth_required` for private hosted sources).
+
+## Factile Cloud Authentication, Remote Mounts, and Publishing
+
+Local and Git workspaces work completely offline with no account. To mount
+private `factile://` sources or publish bundles to Factile Cloud:
+
+```bash
+factile auth login [--server https://factile.com] [--org <org-slug>]
+factile auth status
+factile auth logout
+```
+
+`factile auth login` uses OAuth 2.0 Device Authorization Grant (RFC 8628) with
+automatic refresh-token rotation and enforces HTTPS on non-loopback servers
+(custom CA bundles can be configured via `FACTILE_CA_BUNDLE` or
+`SSL_CERT_FILE` without disabling TLS verification). Credentials are stored in
+user-scoped storage (OS keychain when available, falling back to `0600`
+`~/.config/factile/credentials.json`), never inside workspace files,
+`.factile/`, or `<name>.mount.toml`, and never printed to stdout, stderr, logs,
+or JSON. Headless CI pipelines can pass `FACTILE_TOKEN` (and optional
+`FACTILE_ORGANIZATION_ID`).
+
+Mount public or private hosted sources read-only into any workspace:
+
+```bash
+factile mount factile://<publisher>/<source> /company --ref stable
+factile mount factile://<publisher>/<source> /pinned --revision <revision>
+factile context / "deployment policy"
+factile refresh /company
+```
+
+Resolved immutable revisions are cached under `.factile/cache/remote/<mount-key>/<revision>/`.
+`factile refresh` advances mutable `--ref` channels while pinned `--revision`
+mounts stay immutable. Portable `<name>.mount.toml` descriptors never store
+credentials.
+
+Validate, deterministically package, and publish a local OKF bundle:
+
+```bash
+factile publish [bundle-dir] \
+  --to factile://<publisher>/<bundle> \
+  --channel stable \
+  --visibility private \
+  [--dry-run] [--json]
+```
+
+`factile publish` runs local OKF validation and rejects symlinks, secret files
+or embedded tokens, and oversize artifacts before uploading with an
+`Idempotency-Key`. Failed validations never move target channels.
 
 When `--title` or `--description` is omitted, Factile fills each missing field
 from the source bundle's `factile.toml` `[bundle]` metadata, then from its root
@@ -455,24 +509,26 @@ ledger.
 
 Factile v0.9.1 is intentionally local-first:
 
-- There is no hosted service, hosted `factile://` source resolution, auth
-  product, marketplace, billing, publication workflow, or cloud MCP in this
-  repository.
+- Local and Git workspaces remain 100% usable offline without an account.
+  Hosted `factile://` authentication, read-only remote mounts, and bundle
+  publishing are optional Cloud integrations; billing/subscriptions,
+  marketplace search, and hosted MCP/ChatGPT connectors are not part of the CLI.
 - Git support is pull/read only. There are no Git writes, repository
   subdirectory mounts, submodule initialization, Git LFS downloads, background
   refresh daemon, or global shared cache.
-- Git snapshots reject repository symlinks. Credentials must come from Git's
-  external credential helper, OS keychain, SSH agent/key, or process
-  environment, not from a workspace file, state file, or recorded source URI.
+- Git snapshots and `factile publish` reject symlinks (and `factile publish`
+  rejects secret files/tokens and oversize artifacts). Credentials come from
+  user-scoped storage (`factile auth login`), Git credential helpers, OS
+  keychain, SSH agent/key, or process environment (`FACTILE_TOKEN`), never from
+  a workspace file, `.factile/` state, or recorded source URI.
   Literal query or fragment delimiters are rejected even when empty;
   percent-encoded path characters remain valid.
 - Recipes are seed guidance data, not executable workflows.
 - Text output is a human interface; use JSON for scripts and agents.
 - Rename reports backlink warnings; it does not rewrite links automatically.
 - Root Layout v2 is a clean cutover: contextual commands require a workspace;
-  only explicitly physical `bundle find` and `bundle inspect` are
-  workspace-free. Hosted authentication and `factile://` transport remain out
-  of scope.
+  `bundle find`, `bundle inspect`, `auth`, and explicit-directory `publish`
+  can run workspace-free.
 
 ## Supported Platforms
 

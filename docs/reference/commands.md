@@ -107,9 +107,9 @@ ordinary discovery would choose another boundary.
 A lone `/path` reads a document first and lists only when no document exists at
 that path.
 
-All commands below are contextual and require a workspace except the two
-explicitly physical bundle commands. Missing context returns
-`no_active_workspace`.
+All commands below are contextual and require a workspace except `auth`,
+explicit-directory `publish`, `bundle find`, and `bundle inspect`. Missing
+context returns `no_active_workspace`.
 
 ## Reader commands
 
@@ -139,7 +139,7 @@ the given development server while keeping the local workspace API.
 
 ```text
 factile mount <source> <mount-path>
-  [--ref <ref> | --revision <40-hex-sha1>]
+  [--ref <ref|channel> | --revision <revision>]
   [--writable] [--read-only]
   [--title <title>] [--description <text>]
 
@@ -155,8 +155,18 @@ factile view delete <id>
 ```
 
 Repeat `--path` on `view set` to select more than one scope. Explicit mounts
-default read-only; only a local source can use `--writable`. `--read-only` is a
-deprecated compatibility flag.
+default read-only; only a local source can use `--writable`. Git and hosted
+`factile://` mounts are always read-only. `--read-only` is a deprecated
+compatibility flag.
+
+Hosted `factile://<publisher>/<source>` mounts resolve over Remote Source REST
+v1 (`/api/v1/sources/resolve` and `/api/v1/reader/*`), supporting anonymous
+public sources and authenticated private sources. Resolved immutable revisions
+are cached under `.factile/cache/remote/<mount-key>/<revision>/`. Mutable
+`--ref <channel>` mounts advance on `factile refresh <mount-path>`, while
+pinned `--revision <rev>` mounts remain immutable. Authentication and access
+failures fail closed (`auth_required`, `entitlement_denied`). Mount descriptors
+never store credentials.
 
 Git sources require a version 2 repository-root `factile.toml`: either a
 `[bundle]`, a combined root with `workspace.root = "."`, or a `[workspace]`
@@ -233,13 +243,47 @@ See [Editing documents](../guides/editing-documents.md) for inline JSON examples
 
 ```text
 factile bundle find [path]
-factile bundle inspect <directory>
+factile bundle inspect <directory|factile://publisher/source>
 ```
 
 `bundle find` searches the named physical directory for valid bundle manifests;
-`bundle inspect` validates one physical bundle directory. They require
-`[bundle]`, need no workspace or logical `/`, create no `.factile/` state, and
-do not publish or install remote bundles.
+`bundle inspect` validates one physical bundle directory or inspects a hosted
+`factile://<publisher>/<source>` bundle via the remote source API. These
+commands need no workspace or logical `/` and create no `.factile/` state.
+
+## Cloud authentication and publishing
+
+```text
+factile auth login  [--server <url>] [--org <slug>] [--no-browser] [--json]
+factile auth status [--server <url>] [--offline] [--json]
+factile auth logout [--server <url>] [--json]
+
+factile publish [bundle-dir]
+  --to factile://<publisher>/<bundle>
+  [--channel stable]
+  [--visibility private|public]
+  [--server <url>]
+  [--org <slug>]
+  [--title <title>]
+  [--description <text>]
+  [--no-promote]
+  [--dry-run]
+  [--json]
+```
+
+`factile auth` uses RFC 8628 Device Flow with OIDC/OAuth discovery, automatic
+refresh-token rotation, HTTPS enforcement on non-loopback servers, and
+user-scoped credential storage (OS keychain with `0600`
+`~/.config/factile/credentials.json` fallback). Custom CA bundles can be
+configured with `FACTILE_CA_BUNDLE` or `SSL_CERT_FILE`. Headless CI workflows
+can supply `FACTILE_TOKEN` and `FACTILE_ORGANIZATION_ID`.
+
+`factile publish` validates the local OKF bundle, rejects symlinks, secret
+files or embedded tokens, and oversize artifacts, builds a deterministic ZIP
+archive, and uploads to `/api/v1/publisher/bundles/{pub}/{bundle}/revisions`
+with an `Idempotency-Key`. Failed validations report diagnostics and never
+promote a channel. `--dry-run` runs local preflight and archive hashing without
+uploading.
 
 ## Skills and MCP
 

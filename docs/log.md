@@ -1,5 +1,16 @@
 # Documentation Log
 
+## 2026-12-12
+
+- Documented Phase 4 hosted Factile Cloud connectivity in `factile-cli`:
+  `factile auth login|status|logout` (RFC 8628 Device Flow with user-scoped
+  keychain/`0600` credential storage and `FACTILE_TOKEN`), read-only
+  `factile://<publisher>/<source>` remote mounts with immutable
+  `.factile/cache/remote/<mount-key>/<revision>/` caching and `factile refresh`,
+  and `factile publish` with local OKF validation, symlink/secret/oversize
+  rejection, and deterministic archive upload while keeping local and Git
+  workspaces 100% functional offline (ft-lvb).
+
 ## 2026-09-26
 
 - Documented repository-root and nested Git bundle layouts, strict manifest
