@@ -6,7 +6,7 @@ import (
 
 const (
 	Name           = "factile"
-	defaultVersion = "v0.9.1"
+	defaultVersion = "v0.10.0"
 )
 
 var (
