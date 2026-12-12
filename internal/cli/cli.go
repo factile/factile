@@ -362,6 +362,8 @@ func runCommand(ctx context.Context, ws factile.Workspace, args []string, global
 		return runBundle(ctx, ws, args[1:], global, stdout)
 	case "view":
 		return runView(ctx, ws, args[1:], global, stdout)
+	case "auth":
+		return runAuth(ctx, args[1:], global, stdout, stderr)
 	case "skill":
 		return runSkill(ctx, args[1:], global, stdout)
 	case "mcp":
@@ -2191,6 +2193,10 @@ func traceCLIArgs(args []string) (string, string, string) {
 		if len(args) > 2 {
 			return command, args[len(args)-1], ""
 		}
+	case "auth":
+		if len(args) > 1 {
+			return "auth " + args[1], "", ""
+		}
 	case "skill":
 		if len(args) > 1 {
 			return "skill " + args[1], "", ""
@@ -2213,7 +2219,7 @@ func exitCode(code string) int {
 		return 4
 	case factile.ErrConceptAlreadyExist, factile.ErrPathAlreadyExists, factile.ErrRevisionRequired, factile.ErrRevisionMismatch, factile.ErrSectionNotFound, factile.ErrSectionAmbiguous, factile.ErrTextNotFound, factile.ErrTextAmbiguous:
 		return 5
-	case factile.ErrSourceReadOnly, factile.ErrUnsafeSourcePath, factile.ErrUnsupportedSource, factile.ErrRemoteSourceUnavailable, factile.ErrRevisionNotAvailable:
+	case factile.ErrSourceReadOnly, factile.ErrUnsafeSourcePath, factile.ErrUnsupportedSource, factile.ErrRemoteSourceUnavailable, factile.ErrRevisionNotAvailable, factile.ErrAuthRequired, factile.ErrPermissionDenied, factile.ErrEntitlementDenied, factile.ErrRateLimited, factile.ErrSourceNotFound, factile.ErrInvalidSourceURI, factile.ErrInvalidSourceSelector, factile.ErrCacheMiss:
 		return 6
 	case factile.ErrPartialFailure:
 		return 7

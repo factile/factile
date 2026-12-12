@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/factile/factile/pkg/cloudauth"
 	"github.com/factile/factile/pkg/okf"
 	"github.com/factile/factile/pkg/patch"
 	"github.com/factile/factile/pkg/storage"
@@ -43,6 +44,14 @@ const (
 	ErrUnsupportedCommand      = "unsupported_command"
 	ErrRemoteSourceUnavailable = "remote_source_unavailable"
 	ErrRevisionNotAvailable    = "revision_not_available"
+	ErrAuthRequired            = "auth_required"
+	ErrPermissionDenied        = "permission_denied"
+	ErrEntitlementDenied       = "entitlement_denied"
+	ErrRateLimited             = "rate_limited"
+	ErrSourceNotFound          = "source_not_found"
+	ErrInvalidSourceURI        = "invalid_source_uri"
+	ErrInvalidSourceSelector   = "invalid_source_selector"
+	ErrCacheMiss               = "cache_miss"
 )
 
 type AppError struct {
@@ -74,6 +83,10 @@ func NormalizeError(err error) error {
 	var app *AppError
 	if errors.As(err, &app) {
 		return app
+	}
+	var authErr *cloudauth.Error
+	if errors.As(err, &authErr) {
+		return &AppError{Code: authErr.Code, Message: authErr.Message, Details: authErr.Details}
 	}
 	var patchErr *patch.Error
 	if errors.As(err, &patchErr) {

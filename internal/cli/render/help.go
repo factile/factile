@@ -112,6 +112,11 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "bundle find [path]", description: "Find local OKF bundles"},
 			{command: "bundle inspect <directory>", description: "Inspect one physical bundle"},
 		}},
+		{title: "Cloud and authentication", items: []helpItem{
+			{command: "auth login [--server <url>] [--org <slug>]", description: "Sign in to Factile Cloud using Device Flow"},
+			{command: "auth status [--server <url>]", description: "Show current Factile Cloud login status"},
+			{command: "auth logout [--server <url>]", description: "Revoke session and remove stored credentials"},
+		}},
 		{title: "Agents and MCP", items: []helpItem{
 			{command: "skill install codex --scope repo|user", description: "Advanced agent guidance reconfiguration"},
 			{command: "skill doctor codex", description: "Diagnose agent setup"},

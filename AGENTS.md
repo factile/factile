@@ -27,14 +27,14 @@ Before creating a new `docs/**/*.md` file:
 
 # Factile Agent Instructions
 
-Factile is a local-first open-source OKF tool with local directory and
-read-only Git sources.
+Factile is a local-first open-source OKF tool supporting local directories,
+read-only Git sources, and hosted `factile://` sources.
 
 ## Product rules
 
 - Build one native Go binary named `factile`.
 - Keep CLI and MCP as thin adapters over the core workspace API.
-- Keep read-only Git acquisition local to the workspace. Do not add hosted `factile://` resolution, writable Git, auth products, subscriptions, billing, hosted MCP, marketplace search, publisher portals, publication, or cloud sync.
+- Keep local and read-only Git workspaces 100% functional offline without any account or network connection. Support hosted `factile://` authentication (`factile auth`), read-only remote mounts (`factile mount factile://...` + `factile refresh`), and bundle publishing (`factile publish`) using user-scoped credentials stored strictly outside workspace files. Do not add writable Git, billing/subscriptions, marketplace search, or hosted MCP/ChatGPT connectors to the CLI.
 - Public knowledge operations use virtual Factile paths, for example `/product-docs/workflows/invoice-import`.
 - Mount commands accept local source paths and native Git remote syntax; `git+` remains compatibility syntax rather than a requirement.
 - Every explicit mount defaults to read-only. Only local mounts may opt into `--writable`; Git mounts are always read-only and the workspace root bundle remains writable in curator mode.
@@ -148,7 +148,7 @@ A task is done only when:
 1. tests exist for the new behavior
 2. implementation passes all verification commands
 3. CLI JSON output is stable
-4. no hosted, writable-Git, background-sync, or publication behavior is implemented accidentally
+4. no writable-Git, billing, or workspace-stored credential behavior is implemented accidentally
 5. docs or command help are updated when behavior changes
 
 <!-- factile:codex:start -->
