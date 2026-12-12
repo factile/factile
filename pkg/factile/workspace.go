@@ -17,6 +17,7 @@ import (
 	"github.com/factile/factile/pkg/gitsource"
 	"github.com/factile/factile/pkg/okf"
 	patchpkg "github.com/factile/factile/pkg/patch"
+	"github.com/factile/factile/pkg/remotesource"
 	"github.com/factile/factile/pkg/revision"
 	searchpkg "github.com/factile/factile/pkg/search"
 	"github.com/factile/factile/pkg/storage"
@@ -30,9 +31,10 @@ type WorkspaceOptions struct {
 	// Deprecated: Root Layout v2 does not support --mount-file composition.
 	MountFile string
 	// Deprecated: Root Layout v2 uses Workspace for exact selection.
-	Root     string
-	WorkDir  string
-	ReadOnly bool
+	Root         string
+	WorkDir      string
+	ReadOnly     bool
+	RemoteClient *remotesource.Client
 }
 
 type LocalWorkspace struct {
@@ -1067,13 +1069,13 @@ func (w *LocalWorkspace) Mount(ctx context.Context, source string, mountPath str
 		if kind == vfs.SourceKindGit {
 			return MountResult{}, NewError(ErrSourceReadOnly, "Git sources are always read-only.")
 		}
+		if kind == vfs.SourceKindFactile {
+			return MountResult{}, NewError(ErrSourceReadOnly, "Hosted Factile sources are always read-only.")
+		}
 		return MountResult{}, NewError(ErrSourceReadOnly, "Only local sources can be mounted writable")
 	}
 	if kind == vfs.SourceKindLocal && (opts.RefSet || opts.Ref != "" || opts.RevisionSet || opts.Revision != "") {
-		return MountResult{}, NewError(ErrValidationFailed, "Git selectors require a Git source")
-	}
-	if kind == vfs.SourceKindFactile {
-		return MountResult{}, NewError(ErrUnsupportedSource, "Remote sources are not implemented in Phase 1")
+		return MountResult{}, NewError(ErrValidationFailed, "Ref and revision selectors require a Git or Factile source")
 	}
 	context, err := w.resolvedWorkspace()
 	if err != nil {
@@ -1123,6 +1125,11 @@ func (w *LocalWorkspace) Mount(ctx context.Context, source string, mountPath str
 		written, err := vfs.WriteMountDescriptorFile(root, mount)
 		if err != nil {
 			return err
+		}
+		if written.Kind == vfs.SourceKindFactile {
+			if status, statusErr := w.remoteSourceStatus(written); statusErr == nil {
+				written.SourceStatus = &status
+			}
 		}
 		result = MountResult{Mount: written}
 		return nil
@@ -1184,6 +1191,12 @@ func (w *LocalWorkspace) ListMounts(ctx context.Context) (MountListResult, error
 				mount.Source = status.Source
 			}
 			mount.SourceStatus = &status
+		} else if mount.Kind == vfs.SourceKindFactile {
+			status, statusErr := w.remoteSourceStatus(mount)
+			if statusErr != nil {
+				status = invalidRemoteStatus(mount)
+			}
+			mount.SourceStatus = &status
 		}
 		out = append(out, mount)
 	}
@@ -1206,8 +1219,27 @@ func (w *LocalWorkspace) Refresh(ctx context.Context, mountPath string) (Refresh
 	if !ok {
 		return RefreshResult{}, NewError(ErrMountNotFound, "Mount not found: "+normalized)
 	}
+	if mount.Kind == vfs.SourceKindFactile {
+		workspace, err := w.resolvedWorkspace()
+		if err != nil {
+			return RefreshResult{}, NormalizeError(err)
+		}
+		client, err := w.remoteClient()
+		if err != nil {
+			return RefreshResult{}, err
+		}
+		cache, err := remotesource.OpenCache(workspace, client)
+		if err != nil {
+			return RefreshResult{}, NormalizeError(err)
+		}
+		result, err := cache.Refresh(ctx, remoteIntent(mount))
+		if err != nil {
+			return RefreshResult{}, NormalizeError(err)
+		}
+		return RefreshResult{MountPath: result.MountPath, Outcome: result.Outcome, Status: result.Status, Warning: result.Warning}, nil
+	}
 	if mount.Kind != vfs.SourceKindGit {
-		return RefreshResult{}, NewError(ErrUnsupportedSource, "Only Git mounts can be refreshed")
+		return RefreshResult{}, NewError(ErrUnsupportedSource, "Only Git and Factile mounts can be refreshed")
 	}
 	workspace, err := w.resolvedWorkspace()
 	if err != nil {
@@ -1225,9 +1257,8 @@ func (w *LocalWorkspace) Refresh(ctx context.Context, mountPath string) (Refresh
 }
 
 func (w *LocalWorkspace) InspectBundle(ctx context.Context, source string) (BundleInspectResult, error) {
-	_ = ctx
 	if strings.HasPrefix(source, "factile://") {
-		return BundleInspectResult{}, NewError(ErrUnsupportedSource, "Remote sources are not implemented in Phase 1")
+		return w.inspectRemoteBundle(ctx, source)
 	}
 	store, err := storage.NewLocal(source)
 	if err != nil {
@@ -2098,7 +2129,7 @@ func (w *LocalWorkspace) resolveExistingConceptWrite(inputPath string) ([]vfs.Mo
 	if err != nil {
 		return nil, vfs.Target{}, err
 	}
-	if selected.Kind == vfs.SourceKindGit {
+	if selected.Kind == vfs.SourceKindGit || selected.Kind == vfs.SourceKindFactile {
 		return nil, vfs.Target{}, w.ensureWritable(selected)
 	}
 	mounts, target, err := w.resolve(inputPath)
@@ -2163,7 +2194,7 @@ func (w *LocalWorkspace) mounts() ([]vfs.Mount, error) {
 }
 
 func (w *LocalWorkspace) ensureWritable(mount vfs.Mount) error {
-	if mount.Kind == vfs.SourceKindGit {
+	if mount.Kind == vfs.SourceKindGit || mount.Kind == vfs.SourceKindFactile {
 		return NewError(ErrSourceReadOnly, "Source is read-only: "+mount.MountPath)
 	}
 	if w.opts.ReadOnly || !mount.Writable || mount.Portable && mount.OKFVersion != "0.3" {
@@ -2173,7 +2204,7 @@ func (w *LocalWorkspace) ensureWritable(mount vfs.Mount) error {
 }
 
 func ensureReadable(mount vfs.Mount) error {
-	if mount.Kind != "" && mount.Kind != vfs.SourceKindLocal && mount.Kind != vfs.SourceKindGit {
+	if mount.Kind != "" && mount.Kind != vfs.SourceKindLocal && mount.Kind != vfs.SourceKindGit && mount.Kind != vfs.SourceKindFactile {
 		return NewError(ErrUnsupportedSource, "Unsupported source kind: "+mount.Kind)
 	}
 	if mount.SourcePath == "" {

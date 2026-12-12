@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/factile/factile/pkg/gitsource"
+	"github.com/factile/factile/pkg/remotesource"
 	"github.com/factile/factile/pkg/vfs"
 )
 
@@ -21,10 +22,14 @@ func (w *LocalWorkspace) mountsForTarget(ctx context.Context, normalized string)
 			selected = index
 		}
 	}
-	if selected < 0 || mounts[selected].Kind != vfs.SourceKindGit {
+	if selected < 0 || !isRemoteManagedMount(mounts[selected].Kind) {
 		return mounts, nil
 	}
 	return w.hydrateMountIndexes(ctx, mounts, []int{selected})
+}
+
+func isRemoteManagedMount(kind string) bool {
+	return kind == vfs.SourceKindGit || kind == vfs.SourceKindFactile
 }
 
 func (w *LocalWorkspace) mountsForScope(ctx context.Context, normalized string) ([]vfs.Mount, error) {
@@ -34,7 +39,7 @@ func (w *LocalWorkspace) mountsForScope(ctx context.Context, normalized string) 
 	}
 	var indexes []int
 	for index, mount := range mounts {
-		if mount.Kind != vfs.SourceKindGit {
+		if !isRemoteManagedMount(mount.Kind) {
 			continue
 		}
 		if normalized == "/" || mountMatchesPath(mount.MountPath, normalized) || strings.HasPrefix(mount.MountPath, normalized+"/") {
@@ -51,59 +56,98 @@ func (w *LocalWorkspace) mountsForValidationScope(ctx context.Context, normalize
 	}
 	invalid := map[string]bool{}
 	var issues []ValidationIssue
-	var indexes []int
+	var gitIndexes []int
+	var remoteIndexes []int
 	for index, mount := range mounts {
-		if mount.Kind != vfs.SourceKindGit || !mountIntersectsScope(mount.MountPath, normalized) {
+		if !isRemoteManagedMount(mount.Kind) || !mountIntersectsScope(mount.MountPath, normalized) {
 			continue
 		}
-		if err := gitsource.ValidateMountIntent(gitIntent(mount)); err != nil {
+		if mount.Kind == vfs.SourceKindGit {
+			if err := gitsource.ValidateMountIntent(gitIntent(mount)); err != nil {
+				invalid[mount.MountPath] = true
+				issues = append(issues, invalidGitMountIssue(mount.MountPath))
+				continue
+			}
+			gitIndexes = append(gitIndexes, index)
+			continue
+		}
+		if err := remotesource.ValidateMountIntent(remoteIntent(mount)); err != nil {
 			invalid[mount.MountPath] = true
-			issues = append(issues, invalidGitMountIssue(mount.MountPath))
+			issues = append(issues, invalidRemoteMountIssue(mount.MountPath, err))
 			continue
 		}
-		indexes = append(indexes, index)
+		remoteIndexes = append(remoteIndexes, index)
 	}
-	if len(indexes) == 0 {
+	if len(gitIndexes) == 0 && len(remoteIndexes) == 0 {
 		return mounts, issues, invalid, nil
 	}
 	workspace, err := w.resolvedWorkspace()
 	if err != nil {
 		return nil, nil, nil, NormalizeError(err)
 	}
-	cache, err := gitsource.OpenCache(workspace, gitsource.NewRunner())
-	if err != nil {
-		normalizedErr := normalizeGitSourceError(err)
-		if ErrorCode(normalizedErr) != ErrValidationFailed {
-			return nil, nil, nil, normalizedErr
-		}
-		for _, index := range indexes {
-			mountPath := mounts[index].MountPath
-			invalid[mountPath] = true
-			issues = append(issues, invalidGitMountIssue(mountPath))
-		}
-		return mounts, issues, invalid, nil
-	}
-	for _, index := range indexes {
-		mount := mounts[index]
-		resolution, err := cache.Resolve(ctx, gitIntent(mount))
+	if len(gitIndexes) > 0 {
+		cache, err := gitsource.OpenCache(workspace, gitsource.NewRunner())
 		if err != nil {
 			normalizedErr := normalizeGitSourceError(err)
-			if ErrorCode(normalizedErr) == ErrValidationFailed {
-				invalid[mount.MountPath] = true
-				issue := invalidGitMountIssue(mount.MountPath)
-				var appErr *AppError
-				if errors.As(normalizedErr, &appErr) {
-					issue.Message = appErr.Message
-					issue.Details = appErr.Details
-				}
-				issues = append(issues, issue)
-				continue
+			if ErrorCode(normalizedErr) != ErrValidationFailed {
+				return nil, nil, nil, normalizedErr
 			}
-			return nil, nil, nil, normalizedErr
+			for _, index := range gitIndexes {
+				mountPath := mounts[index].MountPath
+				invalid[mountPath] = true
+				issues = append(issues, invalidGitMountIssue(mountPath))
+			}
+		} else {
+			for _, index := range gitIndexes {
+				mount := mounts[index]
+				resolution, err := cache.Resolve(ctx, gitIntent(mount))
+				if err != nil {
+					normalizedErr := normalizeGitSourceError(err)
+					if ErrorCode(normalizedErr) == ErrValidationFailed {
+						invalid[mount.MountPath] = true
+						issue := invalidGitMountIssue(mount.MountPath)
+						var appErr *AppError
+						if errors.As(normalizedErr, &appErr) {
+							issue.Message = appErr.Message
+							issue.Details = appErr.Details
+						}
+						issues = append(issues, issue)
+						continue
+					}
+					return nil, nil, nil, normalizedErr
+				}
+				mount.SourcePath = resolution.SourcePath
+				mount.SourceStatus = &resolution.Status
+				mounts[index] = vfs.SelectOKF(mount, false)
+			}
 		}
-		mount.SourcePath = resolution.SourcePath
-		mount.SourceStatus = &resolution.Status
-		mounts[index] = vfs.SelectOKF(mount, false)
+	}
+	if len(remoteIndexes) > 0 {
+		client, err := w.remoteClient()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		cache, err := remotesource.OpenCache(workspace, client)
+		if err != nil {
+			return nil, nil, nil, NormalizeError(err)
+		}
+		for _, index := range remoteIndexes {
+			mount := mounts[index]
+			resolution, err := cache.Resolve(ctx, remoteIntent(mount))
+			if err != nil {
+				normalizedErr := NormalizeError(err)
+				code := ErrorCode(normalizedErr)
+				if code == ErrValidationFailed || code == ErrInvalidSourceURI || code == ErrInvalidSourceSelector || code == ErrSourceReadOnly {
+					invalid[mount.MountPath] = true
+					issues = append(issues, invalidRemoteMountIssue(mount.MountPath, normalizedErr))
+					continue
+				}
+				return nil, nil, nil, normalizedErr
+			}
+			mount.SourcePath = resolution.SourcePath
+			mount.SourceStatus = &resolution.Status
+			mounts[index] = vfs.SelectOKF(mount, false)
+		}
 	}
 	return mounts, issues, invalid, nil
 }
@@ -129,43 +173,96 @@ func (w *LocalWorkspace) hydrateMountIndexes(ctx context.Context, mounts []vfs.M
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
-	cache, err := gitsource.OpenCache(workspace, gitsource.NewRunner())
-	if err != nil {
-		return nil, NormalizeError(err)
-	}
+	var gitCache *gitsource.Cache
+	var remoteCache *remotesource.Cache
 	for _, index := range indexes {
 		mount := mounts[index]
-		resolution, err := cache.Resolve(ctx, gitIntent(mount))
-		if err != nil {
-			return nil, normalizeGitSourceError(err)
+		switch mount.Kind {
+		case vfs.SourceKindGit:
+			if gitCache == nil {
+				gitCache, err = gitsource.OpenCache(workspace, gitsource.NewRunner())
+				if err != nil {
+					return nil, NormalizeError(err)
+				}
+			}
+			resolution, err := gitCache.Resolve(ctx, gitIntent(mount))
+			if err != nil {
+				return nil, normalizeGitSourceError(err)
+			}
+			mount.SourcePath = resolution.SourcePath
+			mount.SourceStatus = &resolution.Status
+			mounts[index] = vfs.SelectOKF(mount, false)
+		case vfs.SourceKindFactile:
+			if remoteCache == nil {
+				client, clientErr := w.remoteClient()
+				if clientErr != nil {
+					return nil, clientErr
+				}
+				remoteCache, err = remotesource.OpenCache(workspace, client)
+				if err != nil {
+					return nil, NormalizeError(err)
+				}
+			}
+			resolution, err := remoteCache.Resolve(ctx, remoteIntent(mount))
+			if err != nil {
+				return nil, NormalizeError(err)
+			}
+			mount.SourcePath = resolution.SourcePath
+			mount.SourceStatus = &resolution.Status
+			mounts[index] = vfs.SelectOKF(mount, false)
 		}
-		mount.SourcePath = resolution.SourcePath
-		mount.SourceStatus = &resolution.Status
-		mounts[index] = vfs.SelectOKF(mount, false)
 	}
 	return mounts, nil
 }
 
-// cachedLinkMounts also resolves links into cached Git bundles outside a scan's scope.
+// cachedLinkMounts also resolves links into cached Git and Factile bundles outside a scan's scope.
 func (w *LocalWorkspace) cachedLinkMounts(mounts []vfs.Mount) []vfs.Mount {
-	var cache *gitsource.Cache
+	var gitCache *gitsource.Cache
+	var remoteCache *remotesource.Cache
+	copied := false
 	for index, mount := range mounts {
-		if mount.Kind != vfs.SourceKindGit || mount.SourcePath != "" {
+		if !isRemoteManagedMount(mount.Kind) || mount.SourcePath != "" {
 			continue
 		}
-		if cache == nil {
+		if mount.Kind == vfs.SourceKindGit {
+			if gitCache == nil {
+				workspace, err := w.resolvedWorkspace()
+				if err != nil {
+					return mounts
+				}
+				gitCache, err = gitsource.OpenCacheForStatus(workspace, gitsource.NewRunner())
+				if err != nil {
+					continue
+				}
+			}
+			resolution, err := gitCache.CachedResolution(gitIntent(mount))
+			if err == nil && resolution.SourcePath != "" {
+				if !copied {
+					mounts = append([]vfs.Mount(nil), mounts...)
+					copied = true
+				}
+				mount.SourcePath = resolution.SourcePath
+				mount.SourceStatus = &resolution.Status
+				mounts[index] = vfs.SelectOKF(mount, false)
+			}
+			continue
+		}
+		if remoteCache == nil {
 			workspace, err := w.resolvedWorkspace()
 			if err != nil {
 				return mounts
 			}
-			cache, err = gitsource.OpenCacheForStatus(workspace, gitsource.NewRunner())
+			remoteCache, err = remotesource.OpenCacheForStatus(workspace, nil)
 			if err != nil {
-				return mounts
+				continue
 			}
-			mounts = append([]vfs.Mount(nil), mounts...)
 		}
-		resolution, err := cache.CachedResolution(gitIntent(mount))
+		resolution, err := remoteCache.CachedResolution(remoteIntent(mount))
 		if err == nil && resolution.SourcePath != "" {
+			if !copied {
+				mounts = append([]vfs.Mount(nil), mounts...)
+				copied = true
+			}
 			mount.SourcePath = resolution.SourcePath
 			mount.SourceStatus = &resolution.Status
 			mounts[index] = vfs.SelectOKF(mount, false)
@@ -206,6 +303,38 @@ func normalizeGitSourceError(err error) error {
 func (w *LocalWorkspace) resolveMountSource(ctx context.Context, workspace vfs.WorkspaceContext, source, mountPath, kind, localBase string, opts MountOptions) (string, error) {
 	if kind == vfs.SourceKindLocal {
 		return resolveMountSourcePath(source, localBase)
+	}
+	if kind == vfs.SourceKindFactile {
+		intent := remotesource.Intent{
+			MountPath:   mountPath,
+			Source:      source,
+			Version:     opts.Version,
+			Ref:         opts.Ref,
+			Revision:    opts.Revision,
+			VersionSet:  opts.VersionSet,
+			RefSet:      opts.RefSet,
+			RevisionSet: opts.RevisionSet,
+			Writable:    opts.Writable,
+		}
+		if err := remotesource.ValidateMountIntent(intent); err != nil {
+			return "", NormalizeError(err)
+		}
+		client, err := w.remoteClient()
+		if err != nil {
+			return "", err
+		}
+		cache, err := remotesource.OpenCache(workspace, client)
+		if err != nil {
+			return "", NormalizeError(err)
+		}
+		if _, err := cache.Refresh(ctx, intent); err != nil {
+			return "", NormalizeError(err)
+		}
+		resolution, err := cache.Resolve(ctx, intent)
+		if err != nil {
+			return "", NormalizeError(err)
+		}
+		return resolution.SourcePath, nil
 	}
 	intent := gitsource.Intent{
 		MountPath:   mountPath,

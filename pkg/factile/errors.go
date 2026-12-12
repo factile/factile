@@ -9,6 +9,7 @@ import (
 	"github.com/factile/factile/pkg/cloudauth"
 	"github.com/factile/factile/pkg/okf"
 	"github.com/factile/factile/pkg/patch"
+	"github.com/factile/factile/pkg/remotesource"
 	"github.com/factile/factile/pkg/storage"
 	"github.com/factile/factile/pkg/vfs"
 )
@@ -49,6 +50,7 @@ const (
 	ErrEntitlementDenied       = "entitlement_denied"
 	ErrRateLimited             = "rate_limited"
 	ErrSourceNotFound          = "source_not_found"
+	ErrAmbiguousSource         = "ambiguous_source"
 	ErrInvalidSourceURI        = "invalid_source_uri"
 	ErrInvalidSourceSelector   = "invalid_source_selector"
 	ErrCacheMiss               = "cache_miss"
@@ -87,6 +89,10 @@ func NormalizeError(err error) error {
 	var authErr *cloudauth.Error
 	if errors.As(err, &authErr) {
 		return &AppError{Code: authErr.Code, Message: authErr.Message, Details: authErr.Details}
+	}
+	var remErr *remotesource.Error
+	if errors.As(err, &remErr) {
+		return &AppError{Code: remErr.Code, Message: remErr.Message, Details: remErr.Details}
 	}
 	var patchErr *patch.Error
 	if errors.As(err, &patchErr) {

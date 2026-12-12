@@ -1189,7 +1189,7 @@ func runDeprecate(ctx context.Context, ws factile.Workspace, args []string, glob
 
 func runMount(ctx context.Context, ws factile.Workspace, args []string, global globals, stdout io.Writer) (int, error) {
 	if hasHelp(args) {
-		return showUsage(stdout, "factile mount <source> <mount-path> [--ref <ref> | --revision <40-hex-sha1>] [--writable] [--read-only] [--title <title>] [--description <text>]\n\nGit authentication uses your configured HTTPS credential helper or SSH key.\nFactile cannot prompt for credentials; configure Git access before mounting.")
+		return showUsage(stdout, "factile mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable] [--read-only] [--title <title>] [--description <text>]\n\nSupports local bundle directories, Git remotes, and hosted Factile sources (factile://<publisher>/<source>).\nHosted Factile and Git mounts are always read-only. For private Factile sources, run 'factile auth login' first.\nGit authentication uses your configured HTTPS credential helper or SSH key.")
 	}
 	fs := flag.NewFlagSet("mount", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -1207,7 +1207,7 @@ func runMount(ctx context.Context, ws factile.Workspace, args []string, global g
 		return 2, err
 	}
 	if fs.NArg() != 2 {
-		return usage(global, stdout, "factile mount <source> <mount-path> [--ref <ref> | --revision <40-hex-sha1>] [--writable] [--read-only] [--title <title>] [--description <text>]")
+		return usage(global, stdout, "factile mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable] [--read-only] [--title <title>] [--description <text>]")
 	}
 	if *writable && *readOnly {
 		return 0, factile.NewError(factile.ErrValidationFailed, "--writable and --read-only cannot be combined")
@@ -1223,6 +1223,9 @@ func runMount(ctx context.Context, ws factile.Workspace, args []string, global g
 		}
 	})
 	if refSet && revisionSet {
+		if strings.HasPrefix(fs.Arg(0), "factile://") {
+			return 0, factile.NewError(factile.ErrInvalidSourceSelector, "--ref and --revision cannot be combined")
+		}
 		return 0, factile.NewError(factile.ErrValidationFailed, "--ref and --revision cannot be combined")
 	}
 	result, err := ws.Mount(ctx, fs.Arg(0), fs.Arg(1), factile.MountOptions{
@@ -1242,7 +1245,7 @@ func runMount(ctx context.Context, ws factile.Workspace, args []string, global g
 
 func runRefresh(ctx context.Context, ws factile.Workspace, args []string, global globals, stdout io.Writer) (int, error) {
 	if hasHelp(args) {
-		return showUsage(stdout, "factile refresh <mount-path>\n\nRetry a Git source immediately, including after fixing credentials or network access.")
+		return showUsage(stdout, "factile refresh <mount-path>\n\nRefresh a Git or hosted Factile source immediately, including after fixing credentials or network access.")
 	}
 	if len(args) != 2 {
 		return usage(global, stdout, "factile refresh <mount-path>")
@@ -1292,10 +1295,10 @@ func runBundle(ctx context.Context, ws factile.Workspace, args []string, global 
 	switch args[0] {
 	case "inspect":
 		if hasHelp(args) {
-			return showUsage(stdout, "factile bundle inspect <directory>")
+			return showUsage(stdout, "factile bundle inspect <directory|factile://publisher/source>")
 		}
 		if len(args) != 2 {
-			return usage(global, stdout, "factile bundle inspect <directory>")
+			return usage(global, stdout, "factile bundle inspect <directory|factile://publisher/source>")
 		}
 		result, err := ws.InspectBundle(ctx, args[1])
 		if err != nil {
@@ -2219,7 +2222,7 @@ func exitCode(code string) int {
 		return 4
 	case factile.ErrConceptAlreadyExist, factile.ErrPathAlreadyExists, factile.ErrRevisionRequired, factile.ErrRevisionMismatch, factile.ErrSectionNotFound, factile.ErrSectionAmbiguous, factile.ErrTextNotFound, factile.ErrTextAmbiguous:
 		return 5
-	case factile.ErrSourceReadOnly, factile.ErrUnsafeSourcePath, factile.ErrUnsupportedSource, factile.ErrRemoteSourceUnavailable, factile.ErrRevisionNotAvailable, factile.ErrAuthRequired, factile.ErrPermissionDenied, factile.ErrEntitlementDenied, factile.ErrRateLimited, factile.ErrSourceNotFound, factile.ErrInvalidSourceURI, factile.ErrInvalidSourceSelector, factile.ErrCacheMiss:
+	case factile.ErrSourceReadOnly, factile.ErrUnsafeSourcePath, factile.ErrUnsupportedSource, factile.ErrRemoteSourceUnavailable, factile.ErrRevisionNotAvailable, factile.ErrAuthRequired, factile.ErrPermissionDenied, factile.ErrEntitlementDenied, factile.ErrRateLimited, factile.ErrSourceNotFound, factile.ErrAmbiguousSource, factile.ErrInvalidSourceURI, factile.ErrInvalidSourceSelector, factile.ErrCacheMiss:
 		return 6
 	case factile.ErrPartialFailure:
 		return 7

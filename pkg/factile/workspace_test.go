@@ -1646,24 +1646,28 @@ func TestReadOnlyAndUnsupportedSource(t *testing.T) {
 	writeRootConfig(t, remoteRoot)
 	mustWriteWorkspace(t, filepath.Join(remoteRoot, "remote.mount.toml"), "source = \"factile://bundle\"\nwritable = false\n")
 	remote := factile.NewWorkspace(factile.WorkspaceOptions{WorkDir: remoteRoot})
-	if _, err := remote.List(ctx, "/remote", factile.ListOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrUnsupportedSource {
-		t.Fatalf("expected unsupported_source, got %v", err)
+	if _, err := remote.List(ctx, "/remote", factile.ListOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrInvalidSourceURI {
+		t.Fatalf("expected invalid_source_uri, got %v", err)
 	}
-	if _, err := remote.Search(ctx, "/", "anything", factile.SearchOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrUnsupportedSource {
-		t.Fatalf("expected root search unsupported_source, got %v", err)
+	if _, err := remote.Search(ctx, "/", "anything", factile.SearchOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrInvalidSourceURI {
+		t.Fatalf("expected root search invalid_source_uri, got %v", err)
 	}
-	if _, err := remote.Validate(ctx, "/", factile.ValidateOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrUnsupportedSource {
-		t.Fatalf("expected root validate unsupported_source, got %v", err)
+	valRes, err := remote.Validate(ctx, "/", factile.ValidateOptions{})
+	if err != nil {
+		t.Fatalf("expected validation report for invalid remote mount, got error: %v", err)
+	}
+	if valRes.Valid || len(valRes.Issues) == 0 || valRes.Issues[0].Code != factile.ErrInvalidSourceURI {
+		t.Fatalf("expected invalid_source_uri validation issue, got %#v", valRes)
 	}
 	if _, err := remote.Mkdir(ctx, "/remote/new", factile.MkdirOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrSourceReadOnly {
 		t.Fatalf("expected read-only remote mkdir source_read_only, got %v", err)
 	}
 	writableRemoteRoot := filepath.Join(t.TempDir(), "remote-writable-root")
 	writeRootConfig(t, writableRemoteRoot)
-	mustWriteWorkspace(t, filepath.Join(writableRemoteRoot, "remote.mount.toml"), "source = \"factile://bundle\"\nwritable = true\n")
+	mustWriteWorkspace(t, filepath.Join(writableRemoteRoot, "remote.mount.toml"), "source = \"factile://pub/bundle\"\nwritable = true\n")
 	writableRemote := factile.NewWorkspace(factile.WorkspaceOptions{WorkDir: writableRemoteRoot})
-	if _, err := writableRemote.Mkdir(ctx, "/remote/new", factile.MkdirOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrUnsupportedSource {
-		t.Fatalf("expected writable remote mkdir unsupported_source, got %v", err)
+	if _, err := writableRemote.Mkdir(ctx, "/remote/new", factile.MkdirOptions{}); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrSourceReadOnly {
+		t.Fatalf("expected writable remote mkdir source_read_only, got %v", err)
 	}
 }
 
@@ -1724,19 +1728,21 @@ func TestWorkspaceMountDescriptorRejectsUnsupportedRemoteSources(t *testing.T) {
 		source    string
 		mountPath string
 		opts      factile.MountOptions
+		wantCode  string
 	}{
-		{name: "factile URI", source: "factile://remote/source", mountPath: "/remote", opts: factile.MountOptions{}},
-		{name: "remote kind", source: "../source", mountPath: "/kind", opts: factile.MountOptions{Kind: "remote"}},
+		{name: "invalid factile URI", source: "factile://invalid_pub/source", mountPath: "/remote", opts: factile.MountOptions{}, wantCode: factile.ErrInvalidSourceURI},
+		{name: "writable factile URI", source: "factile://remote/source", mountPath: "/remote-rw", opts: factile.MountOptions{Writable: true}, wantCode: factile.ErrSourceReadOnly},
+		{name: "remote kind", source: "../source", mountPath: "/kind", opts: factile.MountOptions{Kind: "remote"}, wantCode: factile.ErrUnsupportedSource},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ws.Mount(ctx, tc.source, tc.mountPath, tc.opts); factile.ErrorCode(factile.NormalizeError(err)) != factile.ErrUnsupportedSource {
-				t.Fatalf("expected unsupported_source, got %v", err)
+			if _, err := ws.Mount(ctx, tc.source, tc.mountPath, tc.opts); factile.ErrorCode(factile.NormalizeError(err)) != tc.wantCode {
+				t.Fatalf("expected %s, got %v", tc.wantCode, err)
 			}
 			descriptor := filepath.Join(root, strings.TrimPrefix(tc.mountPath, "/")+".mount.toml")
 			if _, err := os.Stat(descriptor); !os.IsNotExist(err) {
-				t.Fatalf("descriptor should not be written for unsupported source, err=%v", err)
+				t.Fatalf("descriptor should not be written for rejected source, err=%v", err)
 			}
 		})
 	}

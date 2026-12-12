@@ -185,6 +185,8 @@ func contextOrigin(mount vfs.Mount) map[string]string {
 	}
 	if mount.Kind == vfs.SourceKindGit {
 		origin["source_uri"] = safeGitSource(mount.Source)
+	} else if mount.Kind == vfs.SourceKindFactile {
+		origin["source_uri"] = mount.Source
 	}
 	if mount.Ref != "" {
 		origin["ref"] = mount.Ref
