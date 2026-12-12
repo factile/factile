@@ -2,8 +2,10 @@ package cloudauth
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -66,6 +69,171 @@ func TestNewHTTPClientUsesCustomCABundleWithoutDisablingTLS(t *testing.T) {
 		t.Fatalf("expected TLS verification with FACTILE_CA_BUNDLE to succeed: %v", err)
 	}
 	resp.Body.Close()
+}
+
+func TestNewHTTPClientRefusesRedirectsAndDoesNotForwardAuthHeaders(t *testing.T) {
+	var targetHits atomic.Int32
+	var seenAuth atomic.Value
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		seenAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	var sameHostHits atomic.Int32
+	var tlsSrv *httptest.Server
+	tlsSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/downgrade":
+			// Simulate HTTPS -> HTTP downgrade / cross-host redirect.
+			http.Redirect(w, r, targetSrv.URL+"/steal?token=secret", http.StatusFound)
+		case "/same-host":
+			http.Redirect(w, r, tlsSrv.URL+"/final", http.StatusFound)
+		case "/final":
+			sameHostHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer tlsSrv.Close()
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw})
+	if err := os.WriteFile(caFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FACTILE_CA_BUNDLE", caFile)
+
+	client, err := NewHTTPClient(5 * time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, tlsSrv.URL+"/downgrade", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer top-secret-token")
+	req.Header.Set("Factile-Organization-Id", "org-acme")
+
+	resp, err := client.Do(req)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("expected HTTPS -> HTTP redirect to be refused")
+	}
+	var redirectErr *Error
+	if !errors.As(err, &redirectErr) {
+		t.Fatalf("expected *cloudauth.Error on redirect refusal, got: %T (%v)", err, err)
+	}
+	if !strings.Contains(redirectErr.Message, "redirect") {
+		t.Fatalf("expected redirect error message, got: %v", redirectErr)
+	}
+	if strings.Contains(redirectErr.Message, "token=secret") {
+		t.Fatalf("redirect error message leaked query string: %v", redirectErr.Message)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("redirect target was contacted %d times (seenAuth=%v); redirects must not be followed", targetHits.Load(), seenAuth.Load())
+	}
+
+	sameReq, err := http.NewRequest(http.MethodGet, tlsSrv.URL+"/same-host", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameReq.Header.Set("Authorization", "Bearer top-secret-token")
+	sameResp, err := client.Do(sameReq)
+	if sameResp != nil && sameResp.Body != nil {
+		sameResp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("expected same-host 302 redirect to be refused")
+	}
+	if sameHostHits.Load() != 0 {
+		t.Fatalf("same-host redirect target was contacted %d times", sameHostHits.Load())
+	}
+}
+
+func TestDarwinKeychainSetHexEncodingAndInteractiveErrorFallback(t *testing.T) {
+	secretJSON := `{"server":"https://factile.com","access_token":"tok\"with\\quotes","display_name":"Jos\u00e9"}`
+	line, err := formatDarwinKeychainSetCommand("https://factile.com", secretJSON)
+	if err != nil {
+		t.Fatalf("formatDarwinKeychainSetCommand failed: %v", err)
+	}
+	expectedHex := hex.EncodeToString([]byte(secretJSON))
+	expectedLine := `add-generic-password -U -s "factile-cli" -a "https://factile.com" -X ` + expectedHex + "\n"
+	if line != expectedLine {
+		t.Fatalf("unexpected security -i line:\ngot:  %q\nwant: %q", line, expectedLine)
+	}
+	if strings.Contains(line, " -w ") {
+		t.Fatalf("security -i command must use -X hex encoding instead of -w: %q", line)
+	}
+	if _, err := formatDarwinKeychainSetCommand("https://factile.com\ndelete-generic-password", secretJSON); err == nil {
+		t.Fatal("expected newline in keychain account to be rejected")
+	}
+
+	// Hex decoding on Get handles non-ASCII UTF-8 secrets returned as hex by macOS security -w.
+	utf8JSON := `{"server":"https://factile.com","display_name":"José — Prod"}`
+	decoded, ok := decodeDarwinKeychainHex(hex.EncodeToString([]byte(utf8JSON)))
+	if !ok || decoded != utf8JSON {
+		t.Fatalf("decodeDarwinKeychainHex mismatch: ok=%v decoded=%q", ok, decoded)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Verify darwinKeychain.Set streams the -X hex command to security -i and succeeds when output is empty.
+	tmpDir := t.TempDir()
+	capturedStdin := filepath.Join(tmpDir, "stdin.txt")
+	okBinary := filepath.Join(tmpDir, "fake-security-ok.sh")
+	okScript := "#!/bin/sh\ncat > " + capturedStdin + "\nexit 0\n"
+	if err := os.WriteFile(okBinary, []byte(okScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (darwinKeychain{binary: okBinary}).Set("https://factile.com", secretJSON); err != nil {
+		t.Fatalf("darwinKeychain.Set failed against clean mock binary: %v", err)
+	}
+	gotStdin, err := os.ReadFile(capturedStdin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotStdin) != expectedLine {
+		t.Fatalf("captured stdin mismatch:\ngot:  %q\nwant: %q", string(gotStdin), expectedLine)
+	}
+
+	// Verify that an interactive error printed by `security -i` while still exiting 0
+	// is detected as an error and triggers clean fallback to FileStore in KeychainStore.
+	errBinary := filepath.Join(tmpDir, "fake-security-err.sh")
+	errScript := "#!/bin/sh\ncat >/dev/null\necho 'security: SecKeychainItemCreateFromContent (<NULL>): User interaction is not allowed.' >&2\nexit 0\n"
+	if err := os.WriteFile(errBinary, []byte(errScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (darwinKeychain{binary: errBinary}).Set("https://factile.com", secretJSON); err == nil {
+		t.Fatal("expected darwinKeychain.Set to fail when security -i writes SecKeychain error to stderr even with exit 0")
+	}
+
+	cfgDir := filepath.Join(tmpDir, "cfg")
+	ks := &KeychainStore{
+		configDir: cfgDir,
+		backend:   darwinKeychain{binary: errBinary},
+		fallback:  NewFileStore(cfgDir),
+	}
+	wantCred := StoredCredential{
+		Server:       "https://factile.com",
+		ClientID:     "cli_123",
+		AccessToken:  "fallback-access",
+		RefreshToken: "fallback-refresh",
+	}
+	if err := ks.Save(wantCred); err != nil {
+		t.Fatalf("KeychainStore.Save should fall back to FileStore on security -i error: %v", err)
+	}
+	loaded, ok, err := ks.fallback.Load("https://factile.com")
+	if err != nil || !ok || loaded.AccessToken != "fallback-access" {
+		t.Fatalf("expected fallback FileStore to persist credential: ok=%v err=%v cred=%+v", ok, err, loaded)
+	}
 }
 
 func TestFileStorePermissionsAndSymlinkProtection(t *testing.T) {

@@ -76,8 +76,9 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// NewHTTPClient builds an HTTP client with TLS 1.2+ verification enabled and
-// optional extra CA certificates loaded from FACTILE_CA_BUNDLE or SSL_CERT_FILE.
+// NewHTTPClient builds an HTTP client with TLS 1.2+ verification enabled,
+// automatic HTTP redirects disabled, and optional extra CA certificates loaded
+// from FACTILE_CA_BUNDLE or SSL_CERT_FILE.
 func NewHTTPClient(timeout time.Duration) (*http.Client, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -99,6 +100,16 @@ func NewHTTPClient(timeout time.Duration) (*http.Client, error) {
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: transport,
+		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+			target := "unknown target"
+			if req != nil && req.URL != nil {
+				target = fmt.Sprintf("%s://%s%s", req.URL.Scheme, req.URL.Host, req.URL.Path)
+			}
+			return &Error{
+				Code:    "remote_source_unavailable",
+				Message: fmt.Sprintf("Refusing automatic HTTP redirect to %s.", target),
+			}
+		},
 	}, nil
 }
 

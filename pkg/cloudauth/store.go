@@ -2,6 +2,7 @@ package cloudauth
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -364,15 +365,68 @@ func (d darwinKeychain) Get(account string) (string, bool, error) {
 		}
 		return "", false, err
 	}
-	return strings.TrimRight(string(out), "\r\n"), true, nil
+	raw := strings.TrimRight(string(out), "\r\n")
+	if decoded, ok := decodeDarwinKeychainHex(raw); ok {
+		return decoded, true, nil
+	}
+	return raw, true, nil
 }
 
 func (d darwinKeychain) Set(account, secret string) error {
-	// Pass the secret via stdin using -i to avoid exposing tokens in process argv.
+	// Pass the hex-encoded secret via stdin using -i and -X to avoid exposing
+	// tokens in process argv or hitting interactive quote-parsing issues.
+	line, err := formatDarwinKeychainSetCommand(account, secret)
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(d.binary, "-i")
-	line := fmt.Sprintf("add-generic-password -U -s %q -a %q -w %q\n", keychainServiceName, account, secret)
 	cmd.Stdin = strings.NewReader(line)
-	return cmd.Run()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("macOS keychain store failed: %w", err)
+	}
+	if errMsg := darwinKeychainInteractiveError(stdout.String(), stderr.String()); errMsg != "" {
+		return fmt.Errorf("macOS keychain store failed: %s", errMsg)
+	}
+	return nil
+}
+
+func formatDarwinKeychainSetCommand(account, secret string) (string, error) {
+	if strings.ContainsAny(account, "\r\n\x00\"") {
+		return "", &Error{Code: "validation_failed", Message: "Invalid keychain account identifier."}
+	}
+	hexSecret := hex.EncodeToString([]byte(secret))
+	return fmt.Sprintf("add-generic-password -U -s %q -a %q -X %s\n", keychainServiceName, account, hexSecret), nil
+}
+
+func darwinKeychainInteractiveError(stdout, stderr string) string {
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return msg
+	}
+	for _, line := range strings.Split(stdout, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || trimmed == "security>" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.Contains(lower, "security:") || strings.Contains(lower, "seckeychain") || strings.Contains(lower, "error") {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func decodeDarwinKeychainHex(raw string) (string, bool) {
+	if raw == "" || strings.HasPrefix(raw, "{") || len(raw)%2 != 0 {
+		return "", false
+	}
+	decoded, err := hex.DecodeString(raw)
+	if err != nil || !json.Valid(decoded) {
+		return "", false
+	}
+	return string(decoded), true
 }
 
 func (d darwinKeychain) Delete(account string) (bool, error) {
