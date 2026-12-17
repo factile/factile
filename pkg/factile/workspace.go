@@ -38,10 +38,11 @@ type WorkspaceOptions struct {
 }
 
 type LocalWorkspace struct {
-	opts         WorkspaceOptions
-	resolveOnce  sync.Once
-	workspace    vfs.WorkspaceContext
-	workspaceErr error
+	referenceMounts []vfs.Mount
+	opts            WorkspaceOptions
+	resolveOnce     sync.Once
+	workspace       vfs.WorkspaceContext
+	workspaceErr    error
 }
 
 func NewWorkspace(opts WorkspaceOptions) *LocalWorkspace {
@@ -2177,6 +2178,9 @@ func (w *LocalWorkspace) mountAndRelativePath(mounts []vfs.Mount, normalized str
 }
 
 func (w *LocalWorkspace) mounts() ([]vfs.Mount, error) {
+	if w.referenceMounts != nil {
+		return append([]vfs.Mount(nil), w.referenceMounts...), nil
+	}
 	context, err := w.resolvedWorkspace()
 	if err != nil {
 		return nil, err

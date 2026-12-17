@@ -4194,3 +4194,50 @@ func TestInspectPortableBundleMetadata(t *testing.T) {
 		t.Fatalf("repository license inferred: %#v", result.Metadata)
 	}
 }
+
+func TestCLIReferenceBetweenWorkspaces(t *testing.T) {
+	t.Setenv("FACTILE_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	run := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := Run(context.Background(), args, nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("%v exited %d: %s", args, code, stderr.String())
+		}
+		return strings.TrimSpace(stdout.String())
+	}
+	dir := t.TempDir()
+	run("--workspace", dir, "init", "--name", "guide", "--agent", "none", "--yes", "--json")
+	raw := run("--workspace", dir, "link", "/overview", "--section", "welcome")
+	ref, err := factile.ParseReference(raw)
+	if err != nil || ref.ID == "" || ref.Section != "welcome" || ref.Bundle != "guide" {
+		t.Fatal(raw, err)
+	}
+	doc := run("read", raw, "--json")
+	if !strings.Contains(doc, `"path": "/overview"`) {
+		t.Fatal(doc)
+	}
+	if data := run("--workspace", dir, "link", "/overview", "--section", "welcome", "--json"); !strings.Contains(data, ref.ID) {
+		t.Fatal(data)
+	}
+	manifest := filepath.Join(dir, "docs", "factile.toml")
+	if err := os.WriteFile(manifest, []byte("version = 2\n[bundle]\nname = \"guide\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initArgs := []string{"--workspace", dir, "init", "--agent", "none", "--yes", "--json"}
+	run(initArgs...)
+	if link := run("--workspace", dir, "link", "/overview"); link != "https://factile.com/r/#guide/overview" {
+		t.Fatal(link)
+	}
+	run(append(initArgs, "--assign-id")...)
+	assigned := run("--workspace", dir, "link", "/overview")
+	run(append(initArgs, "--assign-id")...)
+	if !strings.Contains(assigned, "?id=") || assigned != run("--workspace", dir, "link", "/overview") {
+		t.Fatalf("expected a stable ID, got %q", assigned)
+	}
+	for _, args := range [][]string{{"open-url", "--register"}, {"open-url", "factile-open://guide", "--register"}, {"open-url", "factile-open://guide/.."}} {
+		if code := Run(context.Background(), args, nil, io.Discard, io.Discard); code == 0 {
+			t.Fatalf("accepted desktop arguments %q", args)
+		}
+	}
+}

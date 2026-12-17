@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,13 @@ func (g globals) structuredOutput() bool {
 
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
 	started := time.Now()
+	// Desktop launchers must deliver exactly one URL, never extra CLI flags.
+	if len(args) > 0 && args[0] == "open-url" {
+		if len(args) != 2 || !strings.HasPrefix(args[1], factile.DesktopScheme) {
+			return writeError(stderr, globals{}, factile.NewError(factile.ErrInvalidPath, "Expected one factile-open URL."))
+		}
+		args = []string{"open", args[1]}
+	}
 	global, rest, err := parseGlobals(args)
 	if err != nil {
 		if structuredErrorOutputRequested(args) {
@@ -94,6 +102,14 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 		global.Format = formatText
 	}
 	ws := factile.NewWorkspace(factile.WorkspaceOptions{Workspace: global.Workspace, OKFBundle: global.OKFBundle})
+	if len(rest) == 0 || strings.HasPrefix(rest[0], "/") {
+		_ = ws.Remember()
+	} else if !hasHelp(rest) {
+		switch rest[0] {
+		case "status", "ui", "link", "read", "list", "stat":
+			_ = ws.Remember()
+		}
+	}
 	if len(rest) == 0 {
 		result, err := ws.Summary(ctx)
 		if err != nil {
@@ -124,7 +140,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 	return code
 }
 
-func runCommand(ctx context.Context, ws factile.Workspace, args []string, global globals, stdin io.Reader, stdout io.Writer, stderr io.Writer) (int, error) {
+func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, global globals, stdin io.Reader, stdout io.Writer, stderr io.Writer) (int, error) {
 	if global.OKFBundle != "" && !strings.HasPrefix(args[0], "/") {
 		switch args[0] {
 		case "list", "read", "stat", "search", "graph", "context", "validate", "mcp":
@@ -194,6 +210,10 @@ func runCommand(ctx context.Context, ws factile.Workspace, args []string, global
 			return 0, err
 		}
 		return writeSummaryResult(stdout, global, result)
+	case "link":
+		return runLink(ctx, ws, args, global, stdout)
+	case "open":
+		return runOpen(ctx, ws, args, global, stdout)
 	case "init":
 		return runInit(ctx, args, global, stdin, stdout)
 	case "migrate":
@@ -220,7 +240,12 @@ func runCommand(ctx context.Context, ws factile.Workspace, args []string, global
 		if fs.NArg() == 1 {
 			path = fs.Arg(0)
 		}
-		result, err := ws.List(ctx, path, factile.ListOptions{Brief: *brief, View: *view})
+		target, err := readerTarget(ctx, ws, path, global)
+		if err != nil {
+			return 0, err
+		}
+		defer target.Close()
+		result, err := target.Workspace.List(ctx, target.Path, factile.ListOptions{Brief: *brief, View: *view})
 		if err != nil {
 			return 0, err
 		}
@@ -232,7 +257,12 @@ func runCommand(ctx context.Context, ws factile.Workspace, args []string, global
 		if len(args) != 2 {
 			return usage(global, stdout, "factile stat <path>")
 		}
-		result, err := ws.Stat(ctx, args[1], factile.StatOptions{})
+		target, err := readerTarget(ctx, ws, args[1], global)
+		if err != nil {
+			return 0, err
+		}
+		defer target.Close()
+		result, err := target.Workspace.Stat(ctx, target.Path, factile.StatOptions{})
 		if err != nil {
 			return 0, err
 		}
@@ -255,7 +285,12 @@ func runCommand(ctx context.Context, ws factile.Workspace, args []string, global
 		if fs.NArg() != 1 {
 			return usage(global, stdout, "factile read <document-path>")
 		}
-		result, err := ws.Read(ctx, fs.Arg(0), factile.ReadOptions{IncludeReview: *include, EvaluatedAt: *at})
+		target, err := readerTarget(ctx, ws, fs.Arg(0), global)
+		if err != nil {
+			return 0, err
+		}
+		defer target.Close()
+		result, err := target.Workspace.Read(ctx, target.Path, factile.ReadOptions{IncludeReview: *include, EvaluatedAt: *at})
 		if err != nil {
 			return 0, err
 		}
@@ -426,6 +461,7 @@ From inside a subrepo, create its own workspace with documentation in docs/:
 To select another existing directory explicitly:
   factile --workspace ./subrepo init --root docs
 
+Add --assign-id to give an existing bundle a permanent reference ID.
 Add --yes to accept defaults without prompting. Global options may appear
 before or after the command.`
 	if hasHelp(args) {
@@ -438,8 +474,9 @@ before or after the command.`
 	name := fs.String("name", "", "")
 	title := fs.String("title", "", "")
 	description := fs.String("description", "", "")
+	assignID := fs.Bool("assign-id", false, "")
 	yes := fs.Bool("yes", false, "")
-	ordered, orderErr := reorderFlags(args[1:], map[string]bool{"--agent": true, "--root": true, "--name": true, "--title": true, "--description": true, "--yes": false})
+	ordered, orderErr := reorderFlags(args[1:], map[string]bool{"--assign-id": false, "--agent": true, "--root": true, "--name": true, "--title": true, "--description": true, "--yes": false})
 	if orderErr != nil {
 		return 0, factile.NewError(factile.ErrInvalidPath, orderErr.Error())
 	}
@@ -454,6 +491,7 @@ before or after the command.`
 		explicit[item.Name] = true
 	})
 	opts := bootstrap.Options{
+		AssignID:            *assignID,
 		Workspace:           global.Workspace,
 		Root:                *root,
 		RootExplicit:        explicit["root"],
@@ -505,6 +543,7 @@ before or after the command.`
 	if err != nil {
 		return code, err
 	}
+	_ = factile.NewWorkspace(factile.WorkspaceOptions{Workspace: global.Workspace}).Remember()
 	if !result.Health.OK {
 		return 3, nil
 	}
@@ -701,11 +740,18 @@ func runUI(ctx context.Context, ws factile.Workspace, args []string, global glob
 	if err := requireCLIWorkspace(global); err != nil {
 		return 0, err
 	}
-	server, err := uibridge.Start(ws, uibridge.Options{Port: *port, DevAssets: *devAssets, Curator: *curator})
+	return serveReader(ctx, ws, uibridge.Options{Port: *port, DevAssets: *devAssets, Curator: *curator}, *noOpen, "", "", global, stdout)
+}
+
+func serveReader(ctx context.Context, ws factile.Workspace, opts uibridge.Options, noOpen bool, path, section string, global globals, stdout io.Writer) (int, error) {
+	server, err := uibridge.Start(ws, opts)
 	if err != nil {
 		return 0, err
 	}
 	result := server.Result()
+	if path != "" {
+		result.URL = strings.TrimSuffix(result.URL, "/") + (&url.URL{Path: path, Fragment: section}).String()
+	}
 	if global.structuredOutput() {
 		if _, err := printResult(stdout, global, result); err != nil {
 			return 1, err
@@ -722,7 +768,7 @@ func runUI(ctx context.Context, ws factile.Workspace, args []string, global glob
 			_, _ = fmt.Fprintln(stdout, "Mode:       reader")
 		}
 	}
-	if !*noOpen {
+	if !noOpen {
 		_ = uibridge.OpenBrowser(result.URL)
 	}
 	if err := server.Serve(ctx); err != nil {
@@ -1672,7 +1718,7 @@ func isGlobalOption(arg string) bool {
 
 func isInitOption(arg string) bool {
 	switch arg {
-	case "--root", "--name", "--title", "--description", "--agent", "--yes":
+	case "--root", "--name", "--title", "--description", "--agent", "--yes", "--assign-id":
 		return true
 	default:
 		return false
@@ -2152,6 +2198,9 @@ func writeError(stderr io.Writer, global globals, err error) int {
 
 func traceCLI(args []string, code int, started time.Time) {
 	command, path, query := traceCLIArgs(args)
+	if factile.IsReference(path) {
+		path = ""
+	}
 	trace.Append(trace.Event{
 		Surface:     "cli",
 		Command:     command,

@@ -24,9 +24,10 @@ import (
 const APIPrefix = "/api/local/v1"
 
 type Options struct {
-	Port      int
-	DevAssets string
-	Curator   bool
+	Port        int
+	DevAssets   string
+	Curator     bool
+	IdleTimeout time.Duration
 }
 
 type Result struct {
@@ -37,12 +38,14 @@ type Result struct {
 }
 
 type Server struct {
-	result   Result
-	listener net.Listener
-	server   *http.Server
+	result      Result
+	listener    net.Listener
+	server      *http.Server
+	idleTimeout time.Duration
 }
 
 type readerWorkspace interface {
+	Links(ctx context.Context, path, section string) (factile.ReferenceLinks, error)
 	List(ctx context.Context, path string, opts factile.ListOptions) (factile.ListResult, error)
 	Stat(ctx context.Context, path string, opts factile.StatOptions) (factile.StatResult, error)
 	Read(ctx context.Context, path string, opts factile.ReadOptions) (factile.ConceptResult, error)
@@ -86,7 +89,7 @@ func Start(ws factile.Workspace, opts Options) (*Server, error) {
 	httpServer := &http.Server{
 		Handler: newHandler(ws, opts, detectTaskTracker(summary.Workspace.WorkspaceDir)),
 	}
-	return &Server{result: result, listener: listener, server: httpServer}, nil
+	return &Server{result: result, listener: listener, server: httpServer, idleTimeout: opts.IdleTimeout}, nil
 }
 
 func (s *Server) Result() Result {
@@ -94,6 +97,19 @@ func (s *Server) Result() Result {
 }
 
 func (s *Server) Serve(ctx context.Context) error {
+	// Readers launched by a desktop handler have no terminal to close them.
+	if s.idleTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		timer := time.AfterFunc(s.idleTimeout, cancel)
+		defer timer.Stop()
+		handler := s.server.Handler
+		s.server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			timer.Reset(s.idleTimeout)
+			handler.ServeHTTP(w, r)
+		})
+	}
 	errc := make(chan error, 1)
 	go func() {
 		errc <- s.server.Serve(s.listener)
@@ -133,6 +149,21 @@ func newHandler(ws curatorWorkspace, opts Options, tasks *taskTracker) http.Hand
 	mux.HandleFunc(APIPrefix+"/reader/list", listHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/stat", statHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/read", readHandler(ws))
+	mux.HandleFunc(APIPrefix+"/reader/links", func(w http.ResponseWriter, r *http.Request) {
+		if !requireGet(w, r) {
+			return
+		}
+		if selectorFromQuery(r).has() {
+			writeUnsupportedSource(w)
+			return
+		}
+		result, err := ws.Links(r.Context(), r.URL.Query().Get("path"), r.URL.Query().Get("section"))
+		if err != nil {
+			writeError(w, errorStatus(err), err)
+			return
+		}
+		writeJSON(w, result)
+	})
 	mux.HandleFunc(APIPrefix+"/reader/search", searchHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/context", contextHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/graph", graphHandler(ws))

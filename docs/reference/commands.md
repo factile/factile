@@ -4,8 +4,8 @@ title: Root Layout v2 Command Reference
 description: Accepted command syntax for the explicit Factile workspace and bundle model.
 tags: [factile, cli, commands, reference]
 generated:
-  at: "2026-09-11T09:43:38.462944424Z"
-  by: factile/v0.6.0
+  at: "2026-12-17T19:43:28.380382312Z"
+  by: factile/v0.9.1
 legacy_metadata:
   timestamp: "2026-07-27T00:00:00+02:00"
 ---
@@ -43,6 +43,7 @@ factile init
   [--title <title>]
   [--description <text>]
   [--agent auto|codex|none]
+  [--assign-id]
   [--yes]
 factile
 factile status
@@ -115,6 +116,9 @@ context returns `no_active_workspace`.
 
 ```text
 factile list     [path] [--brief] [--view <id>]
+factile link     <path> [--section <anchor>] [--source] [--permalink]
+factile open     <reference> [--no-open]
+factile open     --register
 factile stat     <path>
 factile read     <document-path>
 factile search   <path> <query> [--view <id>]
@@ -134,6 +138,12 @@ Unknown types remain unprofiled, and writes do not enforce profiles. See
 `ui` serves the embedded browser on loopback. Reader mode is the default;
 `--curator` enables local write routes. `--dev-assets` loads browser assets from
 the given development server while keeping the local workspace API.
+
+The `link` command prints a URL, or a `url` field in JSON. The `open`, `list`,
+`read` and `stat` commands accept that URL or a quoted `#bundle/path` reference.
+New bundles get an ID during initialization. Use `init --assign-id` to give an
+existing bundle a permanent ID. See [Sharing and opening Factile links](/guides/references)
+for version selection, local discovery and desktop registration.
 
 ## Mount and view commands
 

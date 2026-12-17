@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -32,7 +33,10 @@ type WorkspaceConfig struct {
 	Root string `json:"root"`
 }
 
+var BundleID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
 type BundleConfig struct {
+	ID          string `json:"id,omitempty"`
 	Name        string `json:"name"`
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -186,7 +190,7 @@ func parseManifest(raw map[string]any) (Manifest, error) {
 	}
 
 	if table, ok := tableValue(raw, "bundle"); ok {
-		if err := rejectUnknownKeys(table, "bundle", "name", "title", "description", "when_to_use"); err != nil {
+		if err := rejectUnknownKeys(table, "bundle", "id", "name", "title", "description", "when_to_use"); err != nil {
 			return Manifest{}, err
 		}
 		name, ok := table["name"].(string)
@@ -194,6 +198,13 @@ func parseManifest(raw map[string]any) (Manifest, error) {
 			return Manifest{}, errors.New("Bundle name must be a non-empty string.")
 		}
 		bundle := &BundleConfig{Name: name}
+		if raw, ok := table["id"]; ok {
+			id, ok := raw.(string)
+			if !ok || !BundleID.MatchString(id) {
+				return Manifest{}, errors.New("Bundle id must be 8 to 64 letters, digits, underscores or hyphens.")
+			}
+			bundle.ID = id
+		}
 		var err error
 		if bundle.Title, err = optionalString(table, "title", "Bundle title"); err != nil {
 			return Manifest{}, err

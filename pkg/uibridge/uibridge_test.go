@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/factile/factile/pkg/factile"
 	"github.com/factile/factile/pkg/okf"
@@ -457,6 +458,20 @@ func TestHandlerSelectsNestedWorkspaceAndHonorsExplicitOverride(t *testing.T) {
 				t.Fatalf("read = %d %s, want %s", read.Code, read.Body.String(), tc.wantTitle)
 			}
 		})
+	}
+}
+
+func TestReferenceReaderStopsWhenIdle(t *testing.T) {
+	dir := t.TempDir()
+	writeUICombinedWorkspace(t, dir)
+	server, err := Start(factile.NewWorkspace(factile.WorkspaceOptions{Workspace: dir}), Options{IdleTimeout: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := server.Serve(ctx); err != nil || ctx.Err() != nil {
+		t.Fatalf("reader did not close on idle timeout: %v, %v", err, ctx.Err())
 	}
 }
 
@@ -1129,4 +1144,16 @@ func TestSourceHandlerDerivesHumanFriendlyRepoName(t *testing.T) {
 			}
 		}
 	})
+}
+
+func (fakeReader) Links(ctx context.Context, path, section string) (factile.ReferenceLinks, error) {
+	return factile.ReferenceLinks{URL: factile.Reference{Bundle: "guide", Path: path, Section: section}.URL()}, nil
+}
+
+func TestPortableReferenceRoute(t *testing.T) {
+	w := httptest.NewRecorder()
+	NewHandler(fakeReader{}, Options{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, APIPrefix+"/reader/links?path=/guide&section=intro", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "https://factile.com/r/#guide/guide?section=intro") {
+		t.Fatal(w.Code, w.Body.String())
+	}
 }

@@ -1,5 +1,9 @@
 # Documentation Log
 
+## 2026-12-17
+
+- Added [sharing and opening Factile links](/guides/references), including desktop registration, offline bundle IDs and version selection.
+
 ## 2026-12-12
 
 - Documented Phase 4 hosted Factile Cloud connectivity in `factile-cli`:

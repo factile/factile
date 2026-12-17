@@ -166,7 +166,7 @@ func invalidGitMountIssue(mountPath string) ValidationIssue {
 }
 
 func (w *LocalWorkspace) hydrateMountIndexes(ctx context.Context, mounts []vfs.Mount, indexes []int) ([]vfs.Mount, error) {
-	if len(indexes) == 0 {
+	if len(indexes) == 0 || w.referenceMounts != nil {
 		return mounts, nil
 	}
 	workspace, err := w.resolvedWorkspace()

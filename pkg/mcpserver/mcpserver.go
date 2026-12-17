@@ -64,7 +64,13 @@ func (s *Server) Tools() []Tool {
 			"stale":                boolSchema("Optional freshness filter; unknown deadlines do not match."),
 			"changed_since_review": boolSchema("Optional content change filter; unknown history does not match."),
 		}, "path", "query")),
-		tool("factile_read", "Read a specific OKF concept.", objectSchema(map[string]any{
+		tool("factile_reference", "Create a portable Factile link without publishing or disclosing source locations by default.", objectSchema(map[string]any{
+			"path":      stringSchema("Workspace path of the bundle, directory or document."),
+			"section":   stringSchema("Optional heading anchor."),
+			"source":    boolSchema("Include a sanitized repository or Cloud locator when available."),
+			"permalink": boolSchema("Pin to the exact saved version."),
+		}, "path")),
+		tool("factile_read", "Read an OKF document by path, #bundle/path or Factile HTTPS reference in this workspace.", objectSchema(map[string]any{
 			"include_review": boolSchema("Include derived review state; raw review strings are claims, not authentication."),
 			"evaluated_at":   stringSchema("Explicit timezone-qualified evaluation time; defaults to now."),
 			"path":           stringSchema("Virtual Factile concept path."),
@@ -347,13 +353,34 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			}
 		}
 	}
+	ws := s.workspace
+	inputPath := stringArg(args, "path")
+	if (name == "factile_read" || name == "factile_stat" || name == "factile_list") && factile.IsReference(inputPath) {
+		target, err := ws.ResolveReference(ctx, inputPath, false)
+		if err != nil {
+			return nil, err
+		}
+		defer target.Close()
+		ws = target.Workspace
+		inputPath = target.Path
+	}
 	switch name {
+	case "factile_reference":
+		links, err := ws.Links(ctx, inputPath, stringArg(args, "section"))
+		if err != nil {
+			return nil, err
+		}
+		value, err := links.Select(boolArg(args, "source"), boolArg(args, "permalink"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"url": value}, nil
 	case "factile_list":
-		return s.workspace.List(ctx, stringArg(args, "path"), factile.ListOptions{Brief: boolArg(args, "brief"), View: stringArg(args, "view")})
+		return ws.List(ctx, inputPath, factile.ListOptions{Brief: boolArg(args, "brief"), View: stringArg(args, "view")})
 	case "factile_stat":
-		return s.workspace.Stat(ctx, stringArg(args, "path"), factile.StatOptions{})
+		return ws.Stat(ctx, inputPath, factile.StatOptions{})
 	case "factile_read":
-		return s.workspace.Read(ctx, stringArg(args, "path"), factile.ReadOptions{IncludeReview: boolArg(args, "include_review"), EvaluatedAt: stringArg(args, "evaluated_at")})
+		return ws.Read(ctx, inputPath, factile.ReadOptions{IncludeReview: boolArg(args, "include_review"), EvaluatedAt: stringArg(args, "evaluated_at")})
 	case "factile_search":
 		return s.workspace.Search(ctx, stringArg(args, "path"), stringArg(args, "query"), factile.SearchOptions{View: stringArg(args, "view"), IncludeReview: boolArg(args, "include_review"), EvaluatedAt: stringArg(args, "evaluated_at"), Status: stringArg(args, "status"), ReviewTier: stringArg(args, "review_tier"), Stale: optionalBoolArg(args, "stale"), ChangedSinceReview: optionalBoolArg(args, "changed_since_review")})
 	case "factile_context":
@@ -499,6 +526,9 @@ func traceCommand(name string, args map[string]any) string {
 
 func tracePath(args map[string]any) string {
 	if path := stringArg(args, "path"); path != "" {
+		if factile.IsReference(path) {
+			return ""
+		}
 		return path
 	}
 	if path := stringArg(args, "old_path"); path != "" {

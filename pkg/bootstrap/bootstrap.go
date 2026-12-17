@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base32"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,6 +35,7 @@ var replaceInitFile = atomicfile.Write
 var createInitFile = atomicfile.Create
 
 type Options struct {
+	AssignID            bool
 	WorkDir             string
 	Workspace           string
 	Root                string
@@ -179,6 +182,11 @@ func Apply(ctx context.Context, plan InitPlan) (Result, error) {
 	}
 	if err := revalidateInitPlan(plan); err != nil {
 		return Result{}, err
+	}
+	if plan.layout.bundle.ID == "" && (plan.layout.rootManifest == nil || plan.layout.rootManifest.Bundle == nil || plan.options.AssignID) {
+		var id [10]byte
+		rand.Read(id[:])
+		plan.layout.bundle.ID = base32.StdEncoding.EncodeToString(id[:])
 	}
 	files, err := ensureInitLayout(plan.layout, plan.now)
 	if err != nil {
@@ -815,6 +823,7 @@ func formatManifest(manifest vfs.Manifest) []byte {
 		b.WriteString("\n[bundle]\nname = ")
 		b.WriteString(quoteTOMLString(manifest.Bundle.Name))
 		b.WriteString("\n")
+		writeManifestString(&b, "id", manifest.Bundle.ID)
 		writeManifestString(&b, "title", manifest.Bundle.Title)
 		writeManifestString(&b, "description", manifest.Bundle.Description)
 		writeManifestString(&b, "when_to_use", manifest.Bundle.WhenToUse)

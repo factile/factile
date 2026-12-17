@@ -11,6 +11,7 @@ okf_version: "0.2"
 - [Workspaces, bundles, paths, sources, and views](concepts/roots-paths-and-sources.md) - Includes Git and hosted `factile://` sources, caching, and credentials.
 - [Getting started](guides/getting-started.md)
 - [Reading knowledge](guides/reading-knowledge.md)
+- [Sharing and opening Factile links](/guides/references)
 - [Validate concept schemas](/guides/concept-schemas) - Portable frontmatter and bundle-local validation.
 - [Curating workspaces, mounts, and views](guides/curating-knowledge.md)
 - [Precise document editing and compact receipts](guides/editing-documents.md)

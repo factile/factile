@@ -1465,6 +1465,13 @@ func assertCompleteBootstrapFiles(t *testing.T, workspace string, want map[strin
 		if err != nil {
 			t.Fatal(err)
 		}
+		if rel == "docs/factile.toml" {
+			m, err := vfs.LoadManifest(filepath.Dir(filename))
+			if err != nil || m.Bundle == nil || !vfs.BundleID.MatchString(m.Bundle.ID) {
+				t.Fatalf("invalid generated identity: %s", data)
+			}
+			expected = strings.Replace(expected, "title = ", "id = "+quoteTOMLString(m.Bundle.ID)+"\ntitle = ", 1)
+		}
 		if string(data) != expected {
 			t.Fatalf("visible output %s is incomplete:\ngot:\n%s\nwant:\n%s", rel, data, expected)
 		}

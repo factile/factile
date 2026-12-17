@@ -420,6 +420,8 @@ type PatchConceptInput struct {
 }
 
 type Workspace interface {
+	Links(ctx context.Context, path, section string) (ReferenceLinks, error)
+	ResolveReference(ctx context.Context, raw string, registry bool) (ReferenceTarget, error)
 	List(ctx context.Context, path string, opts ListOptions) (ListResult, error)
 	Stat(ctx context.Context, path string, opts StatOptions) (StatResult, error)
 	History(ctx context.Context, path, comparison string) (HistoryResult, error)

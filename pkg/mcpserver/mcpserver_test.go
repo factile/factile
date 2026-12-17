@@ -1230,3 +1230,27 @@ func TestPatchSchemaAndReadOnlyGate(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyReferences(t *testing.T) {
+	dir := t.TempDir()
+	writeMCPWorkspaceManifest(t, dir, "docs")
+	writeMCPBundleManifest(t, filepath.Join(dir, "docs"), "acme")
+	if err := os.WriteFile(filepath.Join(dir, "docs", "start.md"), []byte("---\ntype: Guide\n---\nWelcome\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := New(factile.NewWorkspace(factile.WorkspaceOptions{Workspace: dir}), Options{ReadOnly: true})
+	got, err := server.callTool(context.Background(), "factile_reference", map[string]any{"path": "/start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := got.(map[string]string)["url"]
+	if raw != "https://factile.com/r/#acme/start" {
+		t.Fatal(raw)
+	}
+	for _, input := range []string{raw, "#acme/start"} {
+		result, err := server.callTool(context.Background(), "factile_read", map[string]any{"path": input})
+		if err != nil || !strings.Contains(result.(factile.ConceptResult).Concept.Markdown, "Welcome") {
+			t.Fatal(result, err)
+		}
+	}
+}

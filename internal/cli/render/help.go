@@ -74,10 +74,13 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 		items []helpItem
 	}{
 		{title: "Reader commands", items: []helpItem{
+			{command: "link <path> [--section <anchor>] [--source] [--permalink]", description: "Print a portable reference to a bundle, directory or document"},
+			{command: "open <reference> [--no-open]", description: "Open a Factile reference in the local reader"},
+			{command: "open [--register]", description: "Register the desktop link handler for this user"},
 			{command: "status", description: "Show workspace knowledge, views, sources, and next commands"},
 			{command: "list [path] [--brief] [--view <id>]", description: "Browse folders and documents"},
 			{command: "stat <path>", description: "Show one compact card"},
-			{command: "read <document-path> [--include-review] [--evaluated-at <datetime>]", description: "Read one document with optional review and freshness state"},
+			{command: "read <document-path> [--include-review] [--evaluated-at <datetime>]", description: "Read a document by path, #bundle/path or HTTPS reference"},
 			{command: "search <path> <query> [--view <id>]", description: "Search OKF documents"},
 			{command: "context <path> <query> [--depth 0|1] [--view <id>] [--passages]", description: "Assemble relevant context"},
 			{command: "graph <path> [--depth 0|1] [--view <id>]", description: "Inspect Markdown links"},
