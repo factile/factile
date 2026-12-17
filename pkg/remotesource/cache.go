@@ -395,15 +395,9 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 	if changed {
 		outcome = "updated"
 	}
-	return Resolution{
-		SourcePath: sourcePath,
-		Status:     status,
-		Updated:    changed,
-	}, RefreshResult{
-		MountPath: entry.MountPath,
-		Outcome:   outcome,
-		Status:    status,
-	}, nil
+	resolution := Resolution{SourcePath: sourcePath, Status: status, Updated: changed}
+	refresh := RefreshResult{MountPath: entry.MountPath, Outcome: outcome, Status: status}
+	return resolution, refresh, nil
 }
 
 func (c *Cache) handleSyncFailure(
