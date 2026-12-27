@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/factile/factile/pkg/cloudauth"
+	"github.com/factile/factile/pkg/okf"
 	"github.com/factile/factile/pkg/vfs"
 )
 
@@ -508,21 +510,23 @@ func TestCacheMaterializeRefreshPinnedAndFailClosed(t *testing.T) {
 		t.Fatalf("expected synthesized index.md, err=%v", err)
 	}
 
-	// Second resolve within TTL hits local cache with ZERO additional network calls.
-	prevResolves := fixture.resolveCalls
-	prevReads := fixture.readCalls
+	// Private reads reauthorize the selected revision without downloading or advancing it.
+	fixture.mu.Lock()
+	fixture.activeRevision = "sha256:rev222"
+	prevResolves, prevReads := fixture.resolveCalls, fixture.readCalls
+	fixture.mu.Unlock()
 	res2, err := cache.Resolve(context.Background(), intent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res2.Updated || res2.SourcePath != res1.SourcePath || fixture.resolveCalls != prevResolves || fixture.readCalls != prevReads {
-		t.Fatalf("expected pure cache hit, resolves=%d->%d reads=%d->%d", prevResolves, fixture.resolveCalls, prevReads, fixture.readCalls)
+	if res2.Updated || res2.SourcePath != res1.SourcePath || fixture.resolveCalls != prevResolves+1 || fixture.readCalls != prevReads {
+		t.Fatalf("expected reauthorized cache hit, resolves=%d->%d reads=%d->%d", prevResolves, fixture.resolveCalls, prevReads, fixture.readCalls)
+	}
+	if _, err := statusCache.CachedResolution(intent); err == nil || asRemoteError(err).Code != ErrCacheMiss {
+		t.Fatalf("offline scan exposed private snapshot: %v", err)
 	}
 
-	// Advance server channel to rev222 -> explicit Refresh picks up new revision.
-	fixture.mu.Lock()
-	fixture.activeRevision = "sha256:rev222"
-	fixture.mu.Unlock()
+	// Explicit refresh picks up the new revision.
 	refreshed, err := cache.Refresh(context.Background(), intent)
 	if err != nil {
 		t.Fatalf("refresh failed: %v", err)
@@ -556,29 +560,465 @@ func TestCacheMaterializeRefreshPinnedAndFailClosed(t *testing.T) {
 		t.Fatalf("expected pinned revision unchanged at sha256:rev111, got %#v", pinnedRefresh)
 	}
 
-	// Transient 503 after TTL expires falls back to stale cache on Resolve (but Refresh fails).
-	now = now.Add(2 * time.Hour)
+	public := Intent{MountPath: "/public", Source: "factile://public/docs"}
+	if _, err := cache.Resolve(t.Context(), public); err != nil {
+		t.Fatal(err)
+	}
 	fixture.mu.Lock()
 	fixture.unavailable = true
 	fixture.mu.Unlock()
-	staleRes, err := cache.Resolve(context.Background(), intent)
-	if err != nil {
-		t.Fatalf("expected stale cache fallback on 503, got %v", err)
+	if result, err := cache.Resolve(t.Context(), public); err != nil || result.Status.Stale {
+		t.Fatalf("fresh public cache hit: %v, %v", result, err)
 	}
-	if !staleRes.Status.Stale || staleRes.Status.Warning == nil {
-		t.Fatalf("expected stale warning, got %#v", staleRes.Status)
+	for _, private := range []Intent{intent, pinnedIntent} {
+		if result, err := cache.Resolve(t.Context(), private); err == nil || result.SourcePath != "" {
+			t.Fatalf("private snapshot exposed during outage: %v, %v", result, err)
+		}
 	}
-
-	// Revoked grant ALWAYS fails closed on both Resolve (when refresh due) and Refresh!
 	fixture.mu.Lock()
 	fixture.unavailable = false
 	fixture.revoked = true
 	fixture.mu.Unlock()
-	if _, err := cache.Resolve(context.Background(), intent); asRemoteError(err) == nil || asRemoteError(err).Code != ErrAuthRequired {
-		t.Fatalf("expected revoked grant to fail closed on Resolve, got %v", err)
+	for _, private := range []Intent{intent, pinnedIntent} {
+		if _, err := cache.Refresh(t.Context(), private); err == nil {
+			t.Fatal("refresh accepted revoked grant")
+		}
+		if result, err := cache.Resolve(t.Context(), private); err == nil || result.SourcePath != "" {
+			t.Fatalf("private snapshot exposed after denied refresh: %v, %v", result, err)
+		}
 	}
-	if _, err := cache.Refresh(context.Background(), intent); asRemoteError(err) == nil || asRemoteError(err).Code != ErrAuthRequired {
-		t.Fatalf("expected revoked grant to fail closed on Refresh, got %v", err)
+
+	now = now.Add(2 * time.Hour)
+	fixture.mu.Lock()
+	fixture.unavailable = true
+	fixture.mu.Unlock()
+	staleRes, err := cache.Resolve(t.Context(), public)
+	if err != nil || !staleRes.Status.Stale || staleRes.Status.Warning == nil {
+		t.Fatalf("expected stale public cache fallback: %v, %v", staleRes, err)
+	}
+	if result, err := cache.Resolve(t.Context(), intent); err == nil || result.SourcePath != "" {
+		t.Fatalf("expired private snapshot exposed during outage: %v, %v", result, err)
+	}
+}
+
+func TestSerializeRemoteConceptPreservesBody(t *testing.T) {
+	for _, body := range []string{"# Vision\n", "\n# Vision\n", "\n\n# Vision\r\n", ""} {
+		data := serializeRemoteConcept("vision", ConceptPayload{Frontmatter: map[string]any{"title": "Vision"}, Markdown: body})
+		doc, err := okf.ParseConcept("vision", data)
+		if err != nil || doc.Markdown != body {
+			t.Fatalf("round-trip %q: got %q, %v", body, doc.Markdown, err)
+		}
+	}
+}
+
+func seedLegacySnapshot(t *testing.T, cache *Cache, intent Intent, visibility, revision string, doc ConceptPayload, lastSuccess time.Time) (Entry, string) {
+	t.Helper()
+	uri, selected, err := validateIntent(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := cache.ensureEntry(intent.MountPath, uri.Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDirName := safeRevisionDir(revision)
+	legacyDir := filepath.Join(entry.Dir, legacyDirName)
+	relFile, err := okf.RelFromConceptID(doc.ConceptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docPath := filepath.Join(legacyDir, filepath.FromSlash(relFile))
+	if err := os.MkdirAll(filepath.Dir(docPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce v0.11.1 okf.Serialize, which inserts an extra leading newline before non-blank Markdown.
+	legacyBytes := okf.Serialize(okf.Document{
+		HasFrontmatter: true,
+		ConceptID:      doc.ConceptID,
+		Frontmatter:    doc.Frontmatter,
+		Markdown:       doc.Markdown,
+	})
+	if err := os.WriteFile(docPath, legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := State{
+		Version:           cacheStateVersion,
+		Key:               entry.Key,
+		MountPath:         entry.MountPath,
+		Source:            entry.Source,
+		SelectorMode:      selected.mode,
+		Ref:               selected.ref,
+		RequestedRevision: selected.revision,
+		ResolvedRef:       selected.ref,
+		ResolvedRevision:  revision,
+		SelectedDir:       legacyDirName,
+		ContentHash:       revision,
+		ETag:              revision,
+		Visibility:        visibility,
+		Title:             "Acme Handbook",
+		Description:       "Company standards",
+		TTLSeconds:        300,
+		LastAttemptAt:     lastSuccess.UTC().Format(time.RFC3339),
+		LastSuccessAt:     lastSuccess.UTC().Format(time.RFC3339),
+	}
+	if err := cache.saveState(entry, state); err != nil {
+		t.Fatal(err)
+	}
+	return entry, legacyDir
+}
+
+func readMaterializedMarkdown(t *testing.T, snapshotDir, conceptID string) string {
+	t.Helper()
+	rel, err := okf.RelFromConceptID(conceptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(snapshotDir, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := okf.ParseConcept(conceptID, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc.Markdown
+}
+
+func TestCacheUpgradesLegacySnapshotsWithoutMovingChannelRevision(t *testing.T) {
+	fixture := newFakeRemoteFixture()
+	srv := httptest.NewServer(fixture.handler())
+	defer srv.Close()
+
+	store := cloudauth.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
+	if err := store.Save(cloudauth.StoredCredential{
+		Server:         srv.URL,
+		ClientID:       "cli-client",
+		Resource:       srv.URL + "/api",
+		TokenEndpoint:  srv.URL + "/oauth/token/",
+		AccessToken:    "access-v1",
+		RefreshToken:   "refresh-v1",
+		OrganizationID: "org-acme",
+		ExpiresAt:      time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client := testClient(t, srv.URL, store)
+
+	wsDir := t.TempDir()
+	userFile := filepath.Join(wsDir, "user-notes.md")
+	userContent := "---\ntype: Note\ntitle: User Notes\n---\n# Keep me\n"
+	if err := os.WriteFile(userFile, []byte(userContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := vfs.WorkspaceContext{
+		WorkspaceDir:  wsDir,
+		RootBundleDir: wsDir,
+		StateDir:      filepath.Join(wsDir, ".factile"),
+	}
+
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	cache, err := OpenCacheWithClock(ws, client, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusCache, err := OpenCacheForStatus(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	currentIntent := Intent{MountPath: "/current", Source: "factile://acme/handbook", Ref: "stable", RefSet: true}
+	originalIntent := Intent{MountPath: "/original", Source: "factile://acme/handbook", Revision: "sha256:rev111", RevisionSet: true}
+	otherIntent := Intent{MountPath: "/other", Source: "factile://acme/handbook", Ref: "stable", RefSet: true}
+
+	rev1Doc := fixture.revisions["sha256:rev111"]["/guides/onboarding"]
+	currentEntry, legacyCurrentDir := seedLegacySnapshot(t, cache, currentIntent, "private", "sha256:rev111", rev1Doc, now)
+	originalEntry, legacyOriginalDir := seedLegacySnapshot(t, cache, originalIntent, "private", "sha256:rev111", rev1Doc, now)
+	otherEntry, _ := seedLegacySnapshot(t, cache, otherIntent, "private", "sha256:rev111", rev1Doc, now)
+	otherStateBefore, err := os.ReadFile(otherEntry.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm the legacy fixtures reproduce the extra leading newline bug.
+	if got := readMaterializedMarkdown(t, legacyCurrentDir, "guides/onboarding"); got != "\n"+rev1Doc.Markdown {
+		t.Fatalf("expected legacy current snapshot to have extra leading newline, got %q", got)
+	}
+	if got := readMaterializedMarkdown(t, legacyOriginalDir, "guides/onboarding"); got != "\n"+rev1Doc.Markdown {
+		t.Fatalf("expected legacy original snapshot to have extra leading newline, got %q", got)
+	}
+
+	// Advance server channel before first upgraded read; upgrade must not move /current from rev111 to rev222.
+	fixture.mu.Lock()
+	fixture.activeRevision = "sha256:rev222"
+	fixture.mu.Unlock()
+
+	// Offline link scans still hide private legacy snapshots.
+	for _, intent := range []Intent{currentIntent, originalIntent} {
+		if _, err := statusCache.CachedResolution(intent); err == nil || asRemoteError(err).Code != ErrCacheMiss {
+			t.Fatalf("offline scan exposed legacy private snapshot %s: %v", intent.MountPath, err)
+		}
+	}
+
+	// Outage and revocation before upgrade fail closed and leave snapshot_format unupgraded.
+	fixture.mu.Lock()
+	fixture.unavailable = true
+	fixture.mu.Unlock()
+	for _, intent := range []Intent{currentIntent, originalIntent} {
+		if res, err := cache.Resolve(context.Background(), intent); err == nil || res.SourcePath != "" {
+			t.Fatalf("legacy private mount %s exposed during outage: %#v %v", intent.MountPath, res, err)
+		}
+	}
+	fixture.mu.Lock()
+	fixture.unavailable = false
+	fixture.revoked = true
+	fixture.mu.Unlock()
+	for _, intent := range []Intent{currentIntent, originalIntent} {
+		if res, err := cache.Resolve(context.Background(), intent); err == nil || res.SourcePath != "" {
+			t.Fatalf("legacy private mount %s exposed while revoked: %#v %v", intent.MountPath, res, err)
+		}
+	}
+	for _, entry := range []Entry{currentEntry, originalEntry} {
+		st, ok, err := cache.loadState(entry)
+		if err != nil || !ok || st.SnapshotFormat != 0 {
+			t.Fatalf("expected denied legacy entry %s to remain unupgraded, got %#v ok=%v err=%v", entry.MountPath, st, ok, err)
+		}
+	}
+
+	// Restore access: first permitted online read upgrades both mounts to exact Markdown without moving /current.
+	fixture.mu.Lock()
+	fixture.revoked = false
+	fixture.mu.Unlock()
+	now = now.Add(time.Minute) // still within 300s TTL
+
+	resCurrent, err := cache.Resolve(context.Background(), currentIntent)
+	if err != nil {
+		t.Fatalf("upgrade resolve /current failed: %v", err)
+	}
+	if !resCurrent.Updated || resCurrent.Status.SelectedRevision != "sha256:rev111" {
+		t.Fatalf("expected /current to upgrade at sha256:rev111 without advancing channel, got %#v", resCurrent)
+	}
+	if got := readMaterializedMarkdown(t, resCurrent.SourcePath, "guides/onboarding"); got != rev1Doc.Markdown {
+		t.Fatalf("/current markdown mismatch after upgrade: got %q, want %q", got, rev1Doc.Markdown)
+	}
+	stCurrent, ok, err := cache.loadState(currentEntry)
+	if err != nil || !ok || stCurrent.SnapshotFormat != snapshotFormatVersion || stCurrent.LastSuccessAt != "2026-06-01T10:00:00Z" || stCurrent.LastErrorCode != "" {
+		t.Fatalf("unexpected upgraded /current state: %#v ok=%v err=%v", stCurrent, ok, err)
+	}
+
+	resOriginal, err := cache.Resolve(context.Background(), originalIntent)
+	if err != nil {
+		t.Fatalf("upgrade resolve /original failed: %v", err)
+	}
+	if !resOriginal.Updated || resOriginal.Status.SelectedRevision != "sha256:rev111" {
+		t.Fatalf("expected /original to upgrade at sha256:rev111, got %#v", resOriginal)
+	}
+	if got := readMaterializedMarkdown(t, resOriginal.SourcePath, "guides/onboarding"); got != rev1Doc.Markdown {
+		t.Fatalf("/original markdown mismatch after upgrade: got %q, want %q", got, rev1Doc.Markdown)
+	}
+
+	// Verify permissions on upgraded cache artifacts and untouched user content and sibling mounts.
+	if runtime.GOOS != "windows" {
+		for _, dir := range []string{resCurrent.SourcePath, resOriginal.SourcePath} {
+			info, err := os.Stat(dir)
+			if err != nil || info.Mode().Perm() != 0o700 {
+				t.Fatalf("expected 0700 perms on %s, got %v err=%v", dir, info, err)
+			}
+		}
+		for _, file := range []string{
+			currentEntry.StatePath,
+			filepath.Join(resCurrent.SourcePath, "guides", "onboarding.md"),
+			originalEntry.StatePath,
+			filepath.Join(resOriginal.SourcePath, "guides", "onboarding.md"),
+		} {
+			info, err := os.Stat(file)
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("expected 0600 perms on %s, got %v err=%v", file, info, err)
+			}
+		}
+	}
+	if gotUser, err := os.ReadFile(userFile); err != nil || string(gotUser) != userContent {
+		t.Fatalf("user file modified: %q err=%v", string(gotUser), err)
+	}
+	if gotOtherState, err := os.ReadFile(otherEntry.StatePath); err != nil || string(gotOtherState) != string(otherStateBefore) {
+		t.Fatalf("unrelated mount /other state modified during /current and /original upgrades")
+	}
+
+	// Subsequent reads reuse the upgraded snapshot without re-downloading, while still reauthorizing online.
+	fixture.mu.Lock()
+	prevResolves, prevReads := fixture.resolveCalls, fixture.readCalls
+	fixture.mu.Unlock()
+	resCurrent2, err := cache.Resolve(context.Background(), currentIntent)
+	if err != nil || resCurrent2.Updated || resCurrent2.SourcePath != resCurrent.SourcePath || fixture.resolveCalls != prevResolves+1 || fixture.readCalls != prevReads {
+		t.Fatalf("expected reauthorized hit on upgraded /current: res=%#v resolves=%d->%d reads=%d->%d err=%v", resCurrent2, prevResolves, fixture.resolveCalls, prevReads, fixture.readCalls, err)
+	}
+
+	// Explicit refresh advances /current to rev222 and leaves /original pinned at rev111.
+	refreshed, err := cache.Refresh(context.Background(), currentIntent)
+	if err != nil || refreshed.Outcome != "updated" || refreshed.Status.SelectedRevision != "sha256:rev222" {
+		t.Fatalf("expected /current refresh to rev222, got %#v err=%v", refreshed, err)
+	}
+	pinnedRefreshed, err := cache.Refresh(context.Background(), originalIntent)
+	if err != nil || pinnedRefreshed.Outcome != "unchanged" || pinnedRefreshed.Status.SelectedRevision != "sha256:rev111" {
+		t.Fatalf("expected /original refresh unchanged at rev111, got %#v err=%v", pinnedRefreshed, err)
+	}
+
+	// Rolling /current back to rev111 reuses the upgraded v2 snapshot, never the legacy dir.
+	fixture.mu.Lock()
+	fixture.activeRevision = "sha256:rev111"
+	fixture.mu.Unlock()
+	if _, err := cache.Refresh(context.Background(), currentIntent); err != nil {
+		t.Fatal(err)
+	}
+	rolledBack, err := cache.Resolve(context.Background(), currentIntent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readMaterializedMarkdown(t, rolledBack.SourcePath, "guides/onboarding"); got != rev1Doc.Markdown {
+		t.Fatalf("rollback reused legacy snapshot: got %q, want %q", got, rev1Doc.Markdown)
+	}
+
+	// Revocation after upgrade still fails closed on both mounts.
+	fixture.mu.Lock()
+	fixture.revoked = true
+	fixture.mu.Unlock()
+	for _, intent := range []Intent{currentIntent, originalIntent} {
+		if res, err := cache.Resolve(context.Background(), intent); err == nil || res.SourcePath != "" {
+			t.Fatalf("upgraded private mount %s exposed after revocation: %#v %v", intent.MountPath, res, err)
+		}
+	}
+}
+
+func TestCacheLegacyRefreshAndPublicOfflineSemantics(t *testing.T) {
+	fixture := newFakeRemoteFixture()
+	srv := httptest.NewServer(fixture.handler())
+	defer srv.Close()
+
+	store := cloudauth.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
+	client := testClient(t, srv.URL, store)
+
+	wsDir := t.TempDir()
+	ws := vfs.WorkspaceContext{
+		WorkspaceDir:  wsDir,
+		RootBundleDir: wsDir,
+		StateDir:      filepath.Join(wsDir, ".factile"),
+	}
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	cache, err := OpenCacheWithClock(ws, client, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusCache, err := OpenCacheForStatus(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rev1Doc := fixture.revisions["sha256:rev111"]["/guides/onboarding"]
+	pubIntent := Intent{MountPath: "/public", Source: "factile://public/docs", Ref: "stable", RefSet: true}
+	pubEntry, legacyPubDir := seedLegacySnapshot(t, cache, pubIntent, "public", "sha256:rev111", rev1Doc, now)
+
+	// Direct Refresh on an unchanged revision also upgrades a legacy snapshot instead of reusing it.
+	refreshIntent := Intent{MountPath: "/public-refresh", Source: "factile://public/docs", Ref: "stable", RefSet: true}
+	seedLegacySnapshot(t, cache, refreshIntent, "public", "sha256:rev111", rev1Doc, now)
+	directRef, err := cache.Refresh(context.Background(), refreshIntent)
+	if err != nil || directRef.Outcome != "updated" || directRef.Status.SelectedRevision != "sha256:rev111" {
+		t.Fatalf("expected direct refresh on legacy same-revision cache to upgrade, got %#v err=%v", directRef, err)
+	}
+	directRes, err := cache.Resolve(context.Background(), refreshIntent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readMaterializedMarkdown(t, directRes.SourcePath, "guides/onboarding"); got != rev1Doc.Markdown {
+		t.Fatalf("direct refresh markdown mismatch: got %q, want %q", got, rev1Doc.Markdown)
+	}
+
+	// Advance server channel before testing public offline fallback and subsequent online upgrade.
+	fixture.mu.Lock()
+	fixture.activeRevision = "sha256:rev222"
+	fixture.unavailable = true
+	fixture.mu.Unlock()
+
+	// Legacy public snapshot remains readable offline with stale warning and offline link scan works.
+	if cached, err := statusCache.CachedResolution(pubIntent); err != nil || cached.SourcePath != legacyPubDir {
+		t.Fatalf("expected offline public CachedResolution to keep working, got %#v err=%v", cached, err)
+	}
+	offlineBefore, err := cache.Resolve(context.Background(), pubIntent)
+	if err != nil || !offlineBefore.Status.Stale || offlineBefore.Status.Warning == nil || offlineBefore.SourcePath != legacyPubDir {
+		t.Fatalf("expected legacy public mount to fall back offline, got %#v err=%v", offlineBefore, err)
+	}
+	if st, ok, err := cache.loadState(pubEntry); err != nil || !ok || st.SnapshotFormat != 0 {
+		t.Fatalf("offline fallback must not mark legacy snapshot upgraded: %#v ok=%v err=%v", st, ok, err)
+	}
+
+	// First online read upgrades public snapshot at rev111 without advancing channel to rev222.
+	fixture.mu.Lock()
+	fixture.unavailable = false
+	fixture.mu.Unlock()
+	now = now.Add(time.Minute)
+	upgradedPub, err := cache.Resolve(context.Background(), pubIntent)
+	if err != nil || !upgradedPub.Updated || upgradedPub.Status.SelectedRevision != "sha256:rev111" {
+		t.Fatalf("expected public upgrade at rev111, got %#v err=%v", upgradedPub, err)
+	}
+	if got := readMaterializedMarkdown(t, upgradedPub.SourcePath, "guides/onboarding"); got != rev1Doc.Markdown {
+		t.Fatalf("upgraded public markdown mismatch: got %q, want %q", got, rev1Doc.Markdown)
+	}
+
+	// Fresh upgraded public cache serves offline with zero network calls and Stale=false.
+	fixture.mu.Lock()
+	fixture.unavailable = true
+	prevResolves, prevReads := fixture.resolveCalls, fixture.readCalls
+	fixture.mu.Unlock()
+	offlineFresh, err := cache.Resolve(context.Background(), pubIntent)
+	if err != nil || offlineFresh.Status.Stale || offlineFresh.SourcePath != upgradedPub.SourcePath || fixture.resolveCalls != prevResolves || fixture.readCalls != prevReads {
+		t.Fatalf("expected fresh upgraded public offline hit with zero calls: res=%#v resolves=%d->%d reads=%d->%d err=%v", offlineFresh, prevResolves, fixture.resolveCalls, prevReads, fixture.readCalls, err)
+	}
+
+	// Expired upgraded public cache falls back offline with Stale=true and exact Markdown.
+	now = now.Add(2 * time.Hour)
+	offlineStale, err := cache.Resolve(context.Background(), pubIntent)
+	if err != nil || !offlineStale.Status.Stale || offlineStale.Status.Warning == nil || offlineStale.SourcePath != upgradedPub.SourcePath {
+		t.Fatalf("expected expired upgraded public stale fallback, got %#v err=%v", offlineStale, err)
+	}
+}
+
+func TestCacheUpgradeRejectsSymlinkDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires unix symlinks")
+	}
+	fixture := newFakeRemoteFixture()
+	srv := httptest.NewServer(fixture.handler())
+	defer srv.Close()
+
+	store := cloudauth.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
+	client := testClient(t, srv.URL, store)
+
+	wsDir := t.TempDir()
+	outside := t.TempDir()
+	sentinel := filepath.Join(outside, "sentinel.md")
+	if err := os.WriteFile(sentinel, []byte("untouched\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := vfs.WorkspaceContext{
+		WorkspaceDir:  wsDir,
+		RootBundleDir: wsDir,
+		StateDir:      filepath.Join(wsDir, ".factile"),
+	}
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	cache, err := OpenCacheWithClock(ws, client, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubIntent := Intent{MountPath: "/public", Source: "factile://public/docs", Ref: "stable", RefSet: true}
+	entry, _ := seedLegacySnapshot(t, cache, pubIntent, "public", "sha256:rev111", fixture.revisions["sha256:rev111"]["/guides/onboarding"], now)
+
+	// Place a symlink at the target format-2 directory path; upgrade must fail closed without touching outside.
+	if err := os.Symlink(outside, filepath.Join(entry.Dir, snapshotDirName("sha256:rev111"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Resolve(context.Background(), pubIntent); err == nil || asRemoteError(err).Code != ErrValidationFailed {
+		t.Fatalf("expected validation_failed on symlinked snapshot destination, got %v", err)
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "untouched\n" {
+		t.Fatalf("outside sentinel modified: %q err=%v", string(data), err)
 	}
 }
 

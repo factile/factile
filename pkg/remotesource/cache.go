@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	cacheStateVersion  = 1
-	defaultCacheTTL    = time.Hour
-	maxMaterializedDir = 2000
-	maxMaterializedDoc = 2000
+	cacheStateVersion     = 1
+	snapshotFormatVersion = 2
+	defaultCacheTTL       = time.Hour
+	maxMaterializedDir    = 2000
+	maxMaterializedDoc    = 2000
 )
 
 // Cache manages immutable remote source revision snapshots under .factile/cache/remote/<mount-key>/<revision>/.
@@ -49,6 +50,7 @@ type Entry struct {
 // State is the non-secret cache metadata persisted at .factile/cache/remote/<mount-key>/state.json.
 type State struct {
 	Version           int    `json:"version"`
+	SnapshotFormat    int    `json:"snapshot_format,omitempty"`
 	Key               string `json:"key"`
 	MountPath         string `json:"mount_path"`
 	Source            string `json:"source"`
@@ -224,11 +226,15 @@ func (c *Cache) cachedStatus(intent Intent) (vfs.SourceStatus, string, error) {
 		}, "", nil
 	}
 	status, sourcePath := c.statusFromState(entry, state, selected, c.now().UTC())
+	// Status can report a local snapshot, but offline link scans cannot authorize private content.
+	if state.Visibility != "public" {
+		sourcePath = ""
+	}
 	return status, sourcePath, nil
 }
 
-// Resolve returns a materialized local directory for the remote mount, using cached snapshots when fresh
-// or pinned and contacting the remote server when uncached or refresh-due.
+// Resolve returns a materialized local directory for the remote mount, checking access to non-public snapshots
+// even while their content is fresh or pinned.
 func (c *Cache) Resolve(ctx context.Context, intent Intent) (Resolution, error) {
 	resolution, _, err := c.sync(ctx, intent, false)
 	return resolution, err
@@ -287,6 +293,28 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 	}
 
 	if !force && cachedStatus.SnapshotAvailable && cachedPath != "" && !cachedStatus.RefreshDue {
+		needsUpgrade := !stateHasCurrentSnapshot(state)
+		if state.Visibility != "public" || needsUpgrade {
+			// Check the exact cached revision without moving a floating channel ahead of its TTL.
+			verified, meta, err := c.client.Resolve(ctx, ResolveRequest{
+				SourceURI:             uri.Raw,
+				Revision:              state.ResolvedRevision,
+				MountPath:             entry.MountPath,
+				IncludeBundleMetadata: needsUpgrade,
+			})
+			if err != nil {
+				return c.handleSyncFailure(entry, state, hasState, selected, cachedPath, cachedStatus, force, now, err)
+			}
+			if verified.Source.SourceURI != uri.Raw || verified.Resolved.Revision != state.ResolvedRevision ||
+				(state.ContentHash != "" && verified.Resolved.ContentHash != state.ContentHash) {
+				return Resolution{}, RefreshResult{}, &Error{
+					Code: ErrRevisionNotAvailable, Message: "Server did not confirm the cached source revision.",
+				}
+			}
+			if needsUpgrade {
+				return c.upgradeCachedSnapshotLocked(ctx, entry, state, selected, verified, meta, cachedPath, cachedStatus, now)
+			}
+		}
 		res := Resolution{SourcePath: cachedPath, Status: cachedStatus, Updated: false}
 		return res, RefreshResult{MountPath: entry.MountPath, Outcome: "unchanged", Status: cachedStatus}, nil
 	}
@@ -296,7 +324,7 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 		cacheMode = "refresh"
 	}
 	ifNoneMatch := ""
-	if hasState && stateMatchesIntent(state, selected) && cachedStatus.SnapshotAvailable {
+	if hasState && stateMatchesIntent(state, selected) && cachedStatus.SnapshotAvailable && stateHasCurrentSnapshot(state) {
 		ifNoneMatch = state.ETag
 	}
 
@@ -332,7 +360,7 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 		}
 	}
 
-	revDirName := safeRevisionDir(targetRevision)
+	revDirName := snapshotDirName(targetRevision)
 	revPath := filepath.Join(entry.Dir, revDirName)
 	if err := validateManagedPath(entry.Dir, revPath); err != nil {
 		return Resolution{}, RefreshResult{}, err
@@ -344,11 +372,16 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 	}
 
 	materializedNow := false
-	if !snapshotDirExists(revPath) {
+	if err := requireSafeDirectory(revPath); errors.Is(err, os.ErrNotExist) {
 		if err := c.materializeRevision(ctx, entry, resolved, targetRevision, revPath); err != nil {
+			if resolved.Source.Visibility != "" {
+				state.Visibility = resolved.Source.Visibility
+			}
 			return c.handleSyncFailure(entry, state, hasState, selected, cachedPath, cachedStatus, force, now, err)
 		}
 		materializedNow = true
+	} else if err != nil {
+		return Resolution{}, RefreshResult{}, err
 	}
 
 	ttlSeconds := resolved.Cache.TTLSeconds
@@ -365,6 +398,7 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 	nowStr := now.Format(time.RFC3339)
 	newState := State{
 		Version:           cacheStateVersion,
+		SnapshotFormat:    snapshotFormatVersion,
 		Key:               entry.Key,
 		MountPath:         entry.MountPath,
 		Source:            entry.Source,
@@ -390,7 +424,7 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 	}
 
 	status, sourcePath := c.statusFromState(entry, newState, selected, now)
-	changed := previousRevision != targetRevision || materializedNow
+	changed := previousRevision != targetRevision || materializedNow || (hasState && !stateHasCurrentSnapshot(state))
 	outcome := "unchanged"
 	if changed {
 		outcome = "updated"
@@ -398,6 +432,75 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 	resolution := Resolution{SourcePath: sourcePath, Status: status, Updated: changed}
 	refresh := RefreshResult{MountPath: entry.MountPath, Outcome: outcome, Status: status}
 	return resolution, refresh, nil
+}
+
+func (c *Cache) upgradeCachedSnapshotLocked(
+	ctx context.Context,
+	entry Entry,
+	state State,
+	selected parsedSelector,
+	verified ResolveResponse,
+	meta ResponseMeta,
+	cachedPath string,
+	cachedStatus vfs.SourceStatus,
+	now time.Time,
+) (Resolution, RefreshResult, error) {
+	if verified.Source.Visibility != "" {
+		state.Visibility = verified.Source.Visibility
+	}
+	revDirName := snapshotDirName(state.ResolvedRevision)
+	revPath := filepath.Join(entry.Dir, revDirName)
+	if err := validateManagedPath(entry.Dir, revPath); err != nil {
+		return Resolution{}, RefreshResult{}, err
+	}
+
+	materializedNow := false
+	if err := requireSafeDirectory(revPath); errors.Is(err, os.ErrNotExist) {
+		if err := c.materializeRevision(ctx, entry, verified, state.ResolvedRevision, revPath); err != nil {
+			return c.handleSyncFailure(entry, state, true, selected, cachedPath, cachedStatus, false, now, err)
+		}
+		materializedNow = true
+	} else if err != nil {
+		return Resolution{}, RefreshResult{}, err
+	}
+
+	newState := state
+	newState.Version = cacheStateVersion
+	newState.SnapshotFormat = snapshotFormatVersion
+	newState.SelectedDir = revDirName
+	if verified.Source.Title != "" {
+		newState.Title = verified.Source.Title
+	}
+	if verified.Source.Description != "" {
+		newState.Description = verified.Source.Description
+	}
+	if newState.ContentHash == "" && verified.Resolved.ContentHash != "" {
+		newState.ContentHash = verified.Resolved.ContentHash
+	}
+	if newState.ETag == "" {
+		if verified.Cache.ETag != "" {
+			newState.ETag = verified.Cache.ETag
+		} else if meta.SourceETag != "" {
+			newState.ETag = meta.SourceETag
+		} else {
+			newState.ETag = state.ResolvedRevision
+		}
+	}
+	newState.LastAttemptAt = now.Format(time.RFC3339)
+	newState.LastErrorCode = ""
+	newState.LastErrorReason = ""
+	if err := c.saveState(entry, newState); err != nil {
+		return Resolution{}, RefreshResult{}, err
+	}
+
+	status, sourcePath := c.statusFromState(entry, newState, selected, now)
+	updated := materializedNow || state.SelectedDir != revDirName
+	outcome := "unchanged"
+	if updated {
+		outcome = "updated"
+	}
+	res := Resolution{SourcePath: sourcePath, Status: status, Updated: updated}
+	return res, RefreshResult{MountPath: entry.MountPath, Outcome: outcome, Status: status}, nil
 }
 
 func (c *Cache) handleSyncFailure(
@@ -430,7 +533,7 @@ func (c *Cache) handleSyncFailure(
 		remErr.Code == ErrInvalidSourceURI ||
 		remErr.Code == ErrInvalidSourceSelector
 
-	if !failClosed && cachedStatus.SnapshotAvailable && cachedPath != "" {
+	if !failClosed && state.Visibility == "public" && cachedStatus.SnapshotAvailable && cachedPath != "" {
 		warning := &vfs.SourceWarning{
 			Code:      remErr.Code,
 			Message:   "Using cached remote snapshot because refresh failed: " + remErr.Message,
@@ -587,12 +690,9 @@ func serializeRemoteConcept(conceptID string, concept ConceptPayload) []byte {
 	if fm == nil {
 		fm = map[string]any{}
 	}
-	return okf.Serialize(okf.Document{
-		HasFrontmatter: true,
-		ConceptID:      conceptID,
-		Frontmatter:    fm,
-		Markdown:       concept.Markdown,
-	})
+	// The Reader already supplies the exact body, including any leading blank line.
+	header := okf.Serialize(okf.Document{HasFrontmatter: true, ConceptID: conceptID, Frontmatter: fm})
+	return append(header, concept.Markdown...)
 }
 
 func synthesizeBundleIndex(source ResolveSourceInfo) []byte {
@@ -660,7 +760,7 @@ func (c *Cache) statusFromState(entry Entry, state State, selected parsedSelecto
 		LastErrorCode:   state.LastErrorCode,
 		LastErrorReason: state.LastErrorReason,
 	}
-	if !stateMatchesIntent(state, selected) || state.ResolvedRevision == "" || state.SelectedDir == "" {
+	if !stateMatchesIntent(state, selected) || state.ResolvedRevision == "" || state.SelectedDir == "" || strings.ContainsAny(state.SelectedDir, "/\\") {
 		status.RefreshDue = true
 		return status, ""
 	}
@@ -732,6 +832,16 @@ func (c *Cache) saveState(entry Entry, state State) error {
 		return err
 	}
 	return atomicWriteFile(entry.StatePath, buf.Bytes(), 0o600)
+}
+
+func snapshotDirName(revision string) string {
+	return fmt.Sprintf("v%d-%s", snapshotFormatVersion, safeRevisionDir(revision))
+}
+
+func stateHasCurrentSnapshot(state State) bool {
+	return state.SnapshotFormat == snapshotFormatVersion &&
+		state.ResolvedRevision != "" &&
+		state.SelectedDir == snapshotDirName(state.ResolvedRevision)
 }
 
 func safeRevisionDir(revision string) string {

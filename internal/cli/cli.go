@@ -1237,7 +1237,7 @@ func runDeprecate(ctx context.Context, ws factile.Workspace, args []string, glob
 
 func runMount(ctx context.Context, ws factile.Workspace, args []string, global globals, stdout io.Writer) (int, error) {
 	if hasHelp(args) {
-		return showUsage(stdout, "factile mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable] [--read-only] [--title <title>] [--description <text>]\n\nSupports local bundle directories, Git remotes, and hosted Factile sources (factile://<publisher>/<source>).\nHosted Factile and Git mounts are always read-only. For private Factile sources, run 'factile auth login' first.\nGit authentication uses your configured HTTPS credential helper or SSH key.")
+		return showUsage(stdout, "factile mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable] [--read-only] [--title <title>] [--description <text>]\n\nSupports local bundle directories, Git remotes, and hosted Factile sources (factile://<publisher>/<source>).\nHosted Factile and Git mounts are always read-only. For private Factile sources, run 'factile auth login' first. Private reads require online access checks, including pinned revisions.\nGit authentication uses your configured HTTPS credential helper or SSH key.")
 	}
 	fs := flag.NewFlagSet("mount", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
