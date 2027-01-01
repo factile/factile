@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-factile-concept-schema": {"id": "factile.material", "format": "concept-schema/v1", "concept_type": "Material"},
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["type", "material_id", "material_version", "title", "description", "tags", "acquired", "files"],
+  "properties": {
+    "type": {"const": "Material"},
+    "material_id": {"$ref": "#/$defs/id"},
+    "material_version": {"$ref": "#/$defs/version"},
+    "title": {"$ref": "#/$defs/text"},
+    "description": {"$ref": "#/$defs/text"},
+    "tags": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+    "acquired": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "files": {"$ref": "#/$defs/files"},
+    "publisher": false, "resource": false, "storage_key": false, "download_url": false, "credentials": false
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^mat_[A-Za-z0-9_-]+$", "not": {"pattern": "\\s"}},
+    "version": {"type": "string", "pattern": "^ver_[A-Za-z0-9_-]+$", "not": {"pattern": "\\s"}},
+    "filename": {
+      "$ref": "#/$defs/text",
+      "not": {"anyOf": [{"enum": [".", ".."]}, {"pattern": "[/\\\\\\u0000-\\u001f\\u007f]"}]}
+    },
+    "text": {"type": "string", "pattern": "\\S"},
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["file", "format"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"$ref": "#/$defs/filename"},
+          "format": {"$ref": "#/$defs/text"}
+        }
+      }
+    }
+  }
+}

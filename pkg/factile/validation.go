@@ -14,6 +14,7 @@ import (
 )
 
 type schemaScope struct {
+	Submission    string
 	Mount         vfs.Mount
 	Path          string
 	Concepts      []scopedConcept
@@ -81,7 +82,7 @@ func (w *LocalWorkspace) ValidateDraft(ctx context.Context, path string, input D
 		return ValidationResult{}, NormalizeError(err)
 	}
 	concept := conceptFromDoc(target.Mount, doc, data)
-	items := []scopedConcept{{Concept: concept, Summary: summaryFromConcept(concept)}}
+	items := []scopedConcept{validationItem(concept, data)}
 	issues := validateDocument(target.Path, doc)
 	if input.Create != nil && strings.TrimSpace(input.Create.Title) == "" {
 		issues = append(issues, ValidationIssue{Severity: "error", Code: "missing_title", Message: "Title is required for a new document", Path: target.Path})
@@ -89,6 +90,11 @@ func (w *LocalWorkspace) ValidateDraft(ctx context.Context, path string, input D
 	issues = append(issues, linkIssues(items, w.cachedLinkMounts(mounts))...)
 	scope := schemaScope{Mount: target.Mount, Path: target.Path, Concepts: items, Issues: issues}
 	return w.applyConceptSchemas(ctx, baseValidation(target.Path, issues), []schemaScope{scope})
+}
+
+func validationItem(c Concept, data []byte) scopedConcept {
+	return scopedConcept{Concept: c, Summary: summaryFromConcept(c),
+		acquiredQuoted: c.Frontmatter["type"] == "Material" && okf.QuotedField(data, "acquired")}
 }
 
 func baseValidation(path string, issues []ValidationIssue) ValidationResult {
@@ -206,6 +212,7 @@ func (w *LocalWorkspace) applyConceptSchemas(ctx context.Context, result Validat
 		seen := map[string]bool{}
 		skipped := map[string]bool{}
 		concepts := []conceptschema.Concept{}
+		var standard conceptschema.MaterialStandard
 		for _, scope := range group {
 			selected[scope.Path] = true
 			if scope.Path == bundlePath {
@@ -219,12 +226,17 @@ func (w *LocalWorkspace) applyConceptSchemas(ctx context.Context, result Validat
 					skipped[issue.ConceptID] = true
 				}
 			}
-			for _, item := range scope.Concepts {
+			items, err := w.assessMaterials(ctx, &result, scope, &standard)
+			if err != nil {
+				return ValidationResult{}, schemaError(err)
+			}
+			for _, item := range items {
 				if item.Concept.ConceptID == "" || okf.IsReservedFile(item.Concept.ConceptID+".md") || seen[item.Concept.ConceptID] {
 					continue
 				}
 				seen[item.Concept.ConceptID] = true
-				if conceptType, ok := item.Concept.Frontmatter["type"].(string); !ok || strings.TrimSpace(conceptType) == "" {
+				conceptType, _ := item.Concept.Frontmatter["type"].(string)
+				if strings.TrimSpace(conceptType) == "" || result.Materials[item.Concept.Path].Standard == "failed" {
 					skipped[item.Concept.ConceptID] = true
 					continue
 				}
@@ -245,16 +257,24 @@ func (w *LocalWorkspace) applyConceptSchemas(ctx context.Context, result Validat
 		}
 		report, diagnostics, err := conceptschema.Evaluate(ctx, group[0].Mount.SourcePath, concepts)
 		if err != nil {
-			var resource *conceptschema.ResourceError
-			if errors.As(err, &resource) {
-				return ValidationResult{}, NewError("schema_resource_limit", resource.Error())
-			}
-			return ValidationResult{}, NewError("schema_evaluation_failed", err.Error())
+			return ValidationResult{}, schemaError(err)
 		}
 		if !entry.CompleteBundle || entry.SkippedConcepts > 0 {
 			report.Contract = ""
 		}
 		entry.Result = &report
+		for _, schema := range report.Schemas {
+			if schema.ConceptType != "Material" || schema.Blocked {
+				continue
+			}
+			for _, concept := range concepts {
+				path := cleanVirtualJoin(bundlePath, concept.ID)
+				if a := result.Materials[path]; a.Standard == "passed" {
+					a.Profile = "passed"
+					result.Materials[path] = a
+				}
+			}
+		}
 		result.ConceptSchemas = append(result.ConceptSchemas, entry)
 		if !report.Conformant {
 			result.Valid = false
@@ -276,6 +296,10 @@ func (w *LocalWorkspace) applyConceptSchemas(ctx context.Context, result Validat
 		for _, diagnostic := range diagnostics {
 			diagnostic.BundlePath = bundlePath
 			diagnostic.Path = cleanVirtualJoin(bundlePath, strings.TrimPrefix(diagnostic.Path, "/"))
+			if a := result.Materials[diagnostic.Path]; a.Profile == "passed" {
+				a.Profile, a.Field = "failed", diagnostic.Field
+				result.Materials[diagnostic.Path] = a
+			}
 			result.SchemaDiagnostics = append(result.SchemaDiagnostics, diagnostic)
 		}
 	}
@@ -290,6 +314,14 @@ func (w *LocalWorkspace) applyConceptSchemas(ctx context.Context, result Validat
 		return a.ConceptID < b.ConceptID
 	})
 	return result, nil
+}
+
+func schemaError(err error) error {
+	var resource *conceptschema.ResourceError
+	if errors.As(err, &resource) {
+		return NewError("schema_resource_limit", resource.Error())
+	}
+	return NewError("schema_evaluation_failed", err.Error())
 }
 
 func schemaIssueMessage(issue conceptschema.Issue) string {

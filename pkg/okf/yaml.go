@@ -66,13 +66,16 @@ func ParseFrontmatter(text string) (map[string]any, []string, error) {
 	order := make([]string, 0, len(node.Content)/2)
 	for i := 0; i < len(node.Content); i += 2 {
 		// Projection already validates every key as a string and checks aliases.
-		key := node.Content[i]
-		for key.Kind == yaml.AliasNode {
-			key = key.Alias
-		}
-		order = append(order, key.Value)
+		order = append(order, resolveAlias(node.Content[i]).Value)
 	}
 	return value.(map[string]any), order, nil
+}
+
+func resolveAlias(node *yaml.Node) *yaml.Node {
+	for node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	return node
 }
 
 // ParseValue uses the same portable projection as document frontmatter.
@@ -234,4 +237,22 @@ func coreScalar(value string) (any, error) {
 		return nil, fmt.Errorf("%w: numbers must be finite", ErrInvalidFrontmatter)
 	}
 	return value, nil
+}
+
+// QuotedField checks the scalar presentation that is lost in the JSON projection.
+func QuotedField(data []byte, key string) bool {
+	front, _, err := splitFrontmatter(string(data))
+	if err != nil {
+		return false
+	}
+	node, err := frontmatterNode(front)
+	if err != nil || node == nil || node.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if resolveAlias(node.Content[i]).Value == key {
+			return resolveAlias(node.Content[i+1]).Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0
+		}
+	}
+	return false
 }

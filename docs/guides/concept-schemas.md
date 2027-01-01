@@ -2,15 +2,41 @@
 type: Guide
 title: Validate concept schemas
 generated:
-  at: "2026-09-11T09:01:41.962451643Z"
-  by: factile/v0.6.0
+  at: "2027-01-01T21:25:56.057588686Z"
+  by: factile/v0.14.0
 ---
 
 # Validate concept schemas
 
-Concept schemas add optional rules to concept frontmatter. `factile validate`
-checks base OKF and any matching schemas automatically. Each physical bundle
-owns its own schemas; a workspace root's schemas do not apply to mounts.
+Concept schemas add optional rules to concept frontmatter. In a configured
+workspace, `factile validate` checks base OKF and any matching schemas.
+Each physical bundle owns its own schemas. A workspace root's schemas
+do not apply to mounts.
+
+## Validate a Material offline
+
+Run `factile validate /sample --json` on an agent-authored `type: Material`
+record. The built-in standard applies in a fresh bundle, including when
+using `--okf-bundle`. Standalone `--okf-bundle` validation and bootstrap
+check Materials and forwarding stubs but skip optional profiles for all
+types. Workspace validation, explicit Material submissions and packaging
+also enforce matching profiles.
+
+The `materials` map reports each checked path's `standard`, `profile` and
+first failing `field`. A pointer such as `/files/1/format` refers to the
+second entry in the ordered list.
+
+Supply the Server-issued `material_id` and `material_version`, a nonblank
+title and description, nonempty tags, and one or more unique single
+filenames with explicit formats. Use `file` and `format` for each entry.
+Quote the latest acquisition instant for the complete set, for example
+`acquired: "2024-02-29T12:00:00Z"`. Include source and interpretation
+notes in the Markdown body. A deprecated record still has to pass.
+
+A move that keeps the old path leaves a neutral forwarding stub. Validation
+follows the pointer within the same bundle and also recognizes exact legacy
+move templates. Only the destination describes the files. Offline checks
+never fetch originals. Association and availability remain `unconfirmed`.
 
 ## Add a profile
 
@@ -73,8 +99,8 @@ mount path, such as `/notes/bad`, in the commands.
 ## Read the result
 
 JSON retains top-level `path`, `valid`, and `issues`. `okf` reports base validity.
-`concept_schemas` contains one entry per selected bundle, with `bundle_path`,
-`scope_paths`, `complete_bundle`, and its `result`.
+When profiles are enabled, `concept_schemas` contains one entry per selected
+bundle, with `bundle_path`, `scope_paths`, `complete_bundle`, and its `result`.
 
 - A full base-valid bundle's result includes `contract: concept-schema/v1` and
   the exact portable `conformant`, `schemas`, `evaluated_concepts`, and `issues`.

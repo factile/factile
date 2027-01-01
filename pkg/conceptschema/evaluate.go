@@ -34,7 +34,6 @@ func compiler(b *budget) *jsonschema.Compiler {
 type definition struct {
 	summary Summary
 	schema  *jsonschema.Schema
-	blocked bool
 }
 
 // Evaluate returns a portable report for the supplied concepts in one physical
@@ -57,9 +56,6 @@ func Evaluate(ctx context.Context, root string, concepts []Concept) (report Repo
 		return Report{}, nil, err
 	}
 	report = Report{Contract: "concept-schema/v1", Schemas: []Summary{}, Issues: issues}
-	for _, def := range definitions {
-		report.Schemas = append(report.Schemas, def.summary)
-	}
 	for _, collision := range []struct {
 		code  string
 		value func(Summary) string
@@ -71,8 +67,8 @@ func Evaluate(ctx context.Context, root string, concepts []Concept) (report Repo
 		for _, def := range definitions {
 			key := collision.value(def.summary)
 			if previous := first[key]; previous != nil {
-				previous.blocked = true
-				def.blocked = true
+				previous.summary.Blocked = true
+				def.summary.Blocked = true
 				report.Issues = append(report.Issues, Issue{Severity: "error", Code: collision.code, Path: def.summary.Path, SchemaID: def.summary.ID, ConceptType: def.summary.ConceptType, Details: map[string]string{"conflicts_with": previous.summary.Path}})
 			} else {
 				first[key] = def
@@ -81,7 +77,8 @@ func Evaluate(ctx context.Context, root string, concepts []Concept) (report Repo
 	}
 	active := map[string]*definition{}
 	for _, def := range definitions {
-		if !def.blocked {
+		report.Schemas = append(report.Schemas, def.summary)
+		if !def.summary.Blocked {
 			active[def.summary.ConceptType] = def
 		}
 	}

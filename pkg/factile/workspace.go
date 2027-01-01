@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -601,6 +602,9 @@ func (w *LocalWorkspace) Validate(ctx context.Context, inputPath string, opts Va
 		return ValidationResult{}, NormalizeError(err)
 	}
 	if viewID := strings.TrimSpace(opts.View); viewID != "" {
+		if opts.MaterialSubmission {
+			return ValidationResult{}, NewError(ErrInvalidPath, "Select one Material path")
+		}
 		return w.validateViewScope(ctx, normalized, viewID)
 	}
 	metadataIssues, metadataBlocking, err := w.validateRootMetadata()
@@ -617,13 +621,19 @@ func (w *LocalWorkspace) Validate(ctx context.Context, inputPath string, opts Va
 	issues := append(metadataIssues, scan.Issues...)
 	issues = append(issues, linkIssues(scan.Concepts, w.cachedLinkMounts(scan.Mounts))...)
 	result := baseValidation(scan.Path, issues)
-	if w.opts.OKFBundle != "" && !w.opts.IncludeConceptSchemas {
+	if opts.MaterialSubmission {
+		if len(scan.Scopes) != 1 || len(scan.Concepts) != 1 || scan.Concepts[0].Concept.Path != scan.Path {
+			result.addAssessment(Concept{Path: scan.Path}, MaterialAssessment{Kind: "material", Standard: "failed", Profile: "not_applicable", Association: "unconfirmed", Availability: "unconfirmed", Field: "/type"})
+			return result, nil
+		}
+		scan.Scopes[0].Submission = scan.Path
+	} else if w.opts.OKFBundle != "" && !w.opts.IncludeConceptSchemas {
 		sort.SliceStable(result.Issues, func(i, j int) bool {
 			a, b := result.Issues[i], result.Issues[j]
 			return a.Path < b.Path || a.Path == b.Path && a.Code < b.Code
 		})
 		result.OKF.Issues = append([]ValidationIssue{}, result.Issues...)
-		return result, nil
+		return w.applyMaterialStandard(ctx, result, scan.Scopes)
 	}
 	return w.applyConceptSchemas(ctx, result, scan.Scopes)
 }
@@ -676,7 +686,10 @@ func (w *LocalWorkspace) ValidateRootBundle(ctx context.Context) (ValidationResu
 	issues = append(issues, indexIssues...)
 	issues = append(metadataIssues, issues...)
 	issues = append(issues, localRootLinkIssues(concepts, mounts)...)
-	_ = ctx
+	if slices.ContainsFunc(concepts, materialOrStub) {
+		scope := schemaScope{Mount: *root, Path: "/", Concepts: concepts, Issues: issues}
+		return w.applyMaterialStandard(ctx, baseValidation("/", issues), []schemaScope{scope})
+	}
 	return ValidationResult{Path: "/", Valid: !hasErrors(issues), Issues: issues}, nil
 }
 
@@ -1374,8 +1387,9 @@ func (w *LocalWorkspace) FindBundles(ctx context.Context, startPath string) (Bun
 }
 
 type scopedConcept struct {
-	Concept Concept
-	Summary ConceptSummary
+	acquiredQuoted bool
+	Concept        Concept
+	Summary        ConceptSummary
 }
 
 type scopedSet struct {
@@ -1673,11 +1687,15 @@ func titleFromPath(p string) string {
 }
 
 func summaryFromConcept(concept Concept) ConceptSummary {
+	kind := okf.StringField(concept.Frontmatter, "type")
+	if forwardingField(concept) != "" {
+		kind = "Forwarding Stub"
+	}
 	return ConceptSummary{
 		Origin:      concept.Origin,
 		Path:        concept.Path,
 		ConceptID:   concept.ConceptID,
-		Type:        okf.StringField(concept.Frontmatter, "type"),
+		Type:        kind,
 		Title:       okf.StringField(concept.Frontmatter, "title"),
 		Description: okf.StringField(concept.Frontmatter, "description"),
 		Tags:        okf.StringSliceField(concept.Frontmatter, "tags"),
@@ -1773,7 +1791,7 @@ func (w *LocalWorkspace) validateConcept(mount vfs.Mount, conceptID string) (*sc
 			return nil, []ValidationIssue{{Severity: "warning", Code: "not_a_concept", Path: logical, Message: "Markdown has no nonempty concept type"}}, nil
 		}
 		concept := conceptFromDoc(mount, doc, data)
-		item := scopedConcept{Concept: concept, Summary: summaryFromConcept(concept)}
+		item := validationItem(concept, data)
 		return &item, portableValidation(mount, doc, concept), nil
 	}
 	if err != nil {
@@ -1790,7 +1808,7 @@ func (w *LocalWorkspace) validateConcept(mount vfs.Mount, conceptID string) (*sc
 		}}, nil
 	}
 	concept := conceptFromDoc(mount, doc, data)
-	item := scopedConcept{Concept: concept, Summary: summaryFromConcept(concept)}
+	item := validationItem(concept, data)
 	return &item, validateDocument(concept.Path, doc), nil
 }
 

@@ -193,12 +193,13 @@ type GraphResult struct {
 }
 
 type ValidationResult struct {
-	Path              string                     `json:"path"`
-	Valid             bool                       `json:"valid"`
-	Issues            []ValidationIssue          `json:"issues"`
-	OKF               *OKFValidationResult       `json:"okf,omitempty"`
-	ConceptSchemas    []BundleSchemaValidation   `json:"concept_schemas"`
-	SchemaDiagnostics []conceptschema.Diagnostic `json:"schema_diagnostics,omitempty"`
+	Materials         map[string]MaterialAssessment `json:"materials,omitempty"`
+	Path              string                        `json:"path"`
+	Valid             bool                          `json:"valid"`
+	Issues            []ValidationIssue             `json:"issues"`
+	OKF               *OKFValidationResult          `json:"okf,omitempty"`
+	ConceptSchemas    []BundleSchemaValidation      `json:"concept_schemas"`
+	SchemaDiagnostics []conceptschema.Diagnostic    `json:"schema_diagnostics,omitempty"`
 }
 
 type OKFValidationResult struct {
@@ -328,7 +329,9 @@ type GraphOptions struct {
 	View  string
 }
 type ValidateOptions struct {
-	View string
+	// MaterialSubmission requires a complete Material at the selected concept path.
+	MaterialSubmission bool
+	View               string
 }
 type StatOptions struct{}
 type MkdirOptions struct {

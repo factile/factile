@@ -1,5 +1,9 @@
 # Documentation Log
 
+## 2027-01-01
+
+- Documented [offline Material validation](/guides/concept-schemas.md) and forwarding stubs.
+
 ## 2026-12-31
 
 - Updated [contributor guidance](guides/contributing.md) for released reader selection, skill repair and focused Go tests.

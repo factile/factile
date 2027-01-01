@@ -12,6 +12,7 @@ type Summary struct {
 	Path        string `json:"path"`
 	ID          string `json:"id"`
 	ConceptType string `json:"concept_type"`
+	Blocked     bool   `json:"-"` // An ID or type collision prevented evaluation.
 }
 
 type Issue struct {

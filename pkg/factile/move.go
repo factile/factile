@@ -227,6 +227,9 @@ func buildMovePlan(store storage.Local, mounts []vfs.Mount, oldTarget, newTarget
 		if keepOld && from == oldTarget.Path {
 			successor := escapedBundlePath(newTarget.ConceptID + ".md")
 			fields := map[string]any{"type": doc.Frontmatter["type"], "status": "deprecated", "superseded_by": successor}
+			if fields["type"] == "Material" {
+				fields["type"] = "Forwarding Stub"
+			}
 			if title, ok := doc.Frontmatter["title"].(string); ok {
 				fields["title"] = title
 			}

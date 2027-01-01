@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/factile/factile/pkg/factile"
@@ -160,6 +162,14 @@ func (r *Renderer) RenderValidation(w io.Writer, result factile.ValidationResult
 		}
 		if _, err := fmt.Fprintln(w, "OKF: "+base); err != nil {
 			return err
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(result.Materials)) {
+		a := result.Materials[path]
+		if a.Kind == "material" {
+			if _, err := fmt.Fprintf(w, "Material %s  standard %s  profile %s  association %s  availability %s\n", path, a.Standard, a.Profile, a.Association, a.Availability); err != nil {
+				return err
+			}
 		}
 	}
 	if len(result.ConceptSchemas) == 0 {
