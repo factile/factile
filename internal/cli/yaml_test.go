@@ -10,7 +10,40 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/factile/factile/pkg/factile"
 )
+
+func TestCLIValidateMountedLogWithoutVersion(t *testing.T) {
+	dir := t.TempDir()
+	root, mounted := filepath.Join(dir, "docs"), filepath.Join(dir, "notes")
+	writeCLIWorkspaceManifest(t, dir, "docs")
+	writeCLIBundleManifest(t, root, "docs", "Docs")
+	writeCLIBundleManifest(t, mounted, "notes", "Notes")
+	writeCLITestFile(t, filepath.Join(root, "index.md"), "---\nokf_version: \"0.3\"\n---\n")
+	writeCLITestFile(t, filepath.Join(root, "notes.mount.toml"), "source = \"../notes\"\nwritable = false\n")
+	writeCLITestFile(t, filepath.Join(mounted, "log.md"), "# History\n\n## Earlier changes\n")
+	writeCLITestFile(t, filepath.Join(dir, "factile.views.toml"), "[[views]]\nid = \"selected\"\npaths = [\"/notes/log\"]\n")
+
+	for _, args := range [][]string{{"/"}, {"/notes"}, {"/notes/log"}, {"/", "--view", "selected"}} {
+		command := append([]string{"--workspace", dir, "--json", "validate"}, args...)
+		report := runCLIJSONWithCode[factile.ValidationResult](t, 3, command...)
+		if report.Valid || report.OKF.Valid || len(report.Issues) != 1 ||
+			!hasValidationIssue(report.Issues, "error", "invalid_reserved_file", "/notes/log") {
+			t.Fatalf("%v: %+v", args, report)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"--workspace", dir, "validate", "/", "--color", "never"}, nil, &stdout, &stderr)
+	if code != 3 || stderr.Len() != 0 {
+		t.Fatalf("validate exit %d: %s %s", code, stdout.String(), stderr.String())
+	}
+	for _, want := range []string{"/notes/log", "Earlier changes", "YYYY-MM-DD", "## 2026-09-11"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("missing %q in %s", want, stdout.String())
+		}
+	}
+}
 
 func TestCLIReadPortableFrontmatterJSON(t *testing.T) {
 	workspace := t.TempDir()

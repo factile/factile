@@ -87,6 +87,9 @@ function assert(condition, message) {
 
 function installAndCheck(name, tarballs) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), `factile-npm-${name}-`));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "factile-home-"));
+  process.env.HOME = process.env.USERPROFILE = home;
+  process.env.CODEX_HOME = path.join(home, ".codex");
   try {
     const dependencies = {};
     for (const tarball of tarballs) {
@@ -103,29 +106,26 @@ function installAndCheck(name, tarballs) {
       stdio: "inherit",
     });
 
-    const canonicalReadme = fs.readFileSync(
-      path.join(workspace, "node_modules", "factile", "README.md"),
-      "utf8"
-    );
-    assert(
-      canonicalReadme.includes("Normal repository onboarding and repair use one command") &&
-        canonicalReadme.includes("factile init"),
-      "canonical package README does not present factile init as one-command onboarding"
-    );
-    const aliasReadmePath = path.join(
-      workspace,
-      "node_modules",
-      "@factile",
-      "cli",
-      "README.md"
-    );
-    if (fs.existsSync(aliasReadmePath)) {
-      const aliasReadme = fs.readFileSync(aliasReadmePath, "utf8");
+    for (const pkg of Object.keys(dependencies).filter((pkg) => pkg === "factile" || pkg === "@factile/cli")) {
+      const readme = fs.readFileSync(path.join(workspace, "node_modules", pkg, "README.md"), "utf8");
       assert(
-        aliasReadme.includes("factile init") && aliasReadme.includes("repeat repair command"),
-        "scoped package README does not present factile init as the repeat repair command"
+        readme.includes("factile setup codex") && readme.includes("skill_path") && readme.includes("factile init"),
+        `${pkg} README lacks user setup, running-agent or workspace guidance`
       );
     }
+
+    const skill = path.join(home, ".agents", "skills", "factile-onboard");
+    assert(!fs.existsSync(skill), "npm install changed user skills");
+    const before = fs.readdirSync(workspace);
+    const setup = JSON.parse(runBin(workspace, "factile", ["setup", "codex", "--json"]));
+    assert(setup.ready && setup.skill_path === path.join(skill, "SKILL.md"), "unexpected setup receipt");
+    for (const file of ["SKILL.md", "references/connection.md", "agents/openai.yaml"]) {
+      assert(fs.statSync(path.join(skill, file)).size > 0, `missing packaged onboarding file ${file}`);
+    }
+    const repeated = JSON.parse(runBin(workspace, "ft", ["setup", "codex", "--json"]));
+    assert(repeated.files.every((f) => f.action === "unchanged"), "second setup rewrote files");
+    assert(JSON.stringify(fs.readdirSync(workspace)) === JSON.stringify(before), "setup changed the project");
+    assert(!fs.existsSync(process.env.CODEX_HOME), "setup changed Codex configuration");
 
     runBin(workspace, "factile", ["version"]);
     runBin(workspace, "ft", ["version"]);
@@ -189,6 +189,7 @@ function installAndCheck(name, tarballs) {
     runBin(workspace, "factile", ["read", "/overview", "--json"]);
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 }
 

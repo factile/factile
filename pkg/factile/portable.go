@@ -1,6 +1,7 @@
 package factile
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -119,10 +120,7 @@ func portableConceptSources(concept Concept, mount vfs.Mount) Concept {
 	return concept
 }
 
-func portableValidation(mount vfs.Mount, doc okf.Document, concept Concept) []ValidationIssue {
-	if okf.IsReservedFile(doc.ConceptID + ".md") {
-		return portableReservedIssues(mount, doc)
-	}
+func portableValidation(concept Concept) []ValidationIssue {
 	issues := []ValidationIssue{}
 	for _, diagnostic := range concept.MetadataDiagnostics {
 		issues = append(issues, ValidationIssue{
@@ -132,6 +130,8 @@ func portableValidation(mount vfs.Mount, doc okf.Document, concept Concept) []Va
 	}
 	return issues
 }
+
+const reservedFrontmatterMessage = "Logs and subdirectory indexes must be plain Markdown. Move the frontmatter into the body, for example as a list below the title."
 
 var logDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
@@ -153,7 +153,7 @@ func portableReservedIssues(mount vfs.Mount, doc okf.Document) []ValidationIssue
 		return issues
 	}
 	if doc.HasFrontmatter {
-		add("error", "invalid_reserved_file", "Subdirectory indexes and logs have no frontmatter")
+		add("error", "invalid_reserved_file", reservedFrontmatterMessage)
 	}
 	if path.Base(doc.ConceptID) == "log" {
 		input := []byte(doc.Markdown)
@@ -162,9 +162,10 @@ func portableReservedIssues(mount vfs.Mount, doc okf.Document) []ValidationIssue
 		orderIssue := false
 		_ = ast.Walk(tree, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 			if heading, ok := node.(*ast.Heading); entering && ok && heading.Level == 2 {
-				value := string(heading.Text(input))
+				// Check the authored heading, including any inline markup.
+				value := strings.TrimSpace(string(heading.Lines().Value(input)))
 				if parsed, err := time.Parse(time.DateOnly, value); !logDate.MatchString(value) || err != nil || parsed.Year() == 0 {
-					add("error", "invalid_reserved_file", "Log date heading must be YYYY-MM-DD")
+					add("error", "invalid_reserved_file", fmt.Sprintf("Invalid log.md heading %.80q. Use only a real date (YYYY-MM-DD) at level two, for example ## 2026-09-11. Put other text on the next line.", value))
 				} else {
 					orderIssue = orderIssue || last != "" && last < value
 					last = value

@@ -4,8 +4,8 @@ title: Root Layout v2 Command Reference
 description: Accepted command syntax for the explicit Factile workspace and bundle model.
 tags: [factile, cli, commands, reference]
 generated:
-  at: "2026-12-17T19:43:28.380382312Z"
-  by: factile/v0.9.1
+  at: "2027-01-01T22:31:26.239549767Z"
+  by: factile/v0.14.0
 legacy_metadata:
   timestamp: "2026-07-27T00:00:00+02:00"
 ---
@@ -27,12 +27,35 @@ Global options may appear before or after a command.
 | Option | Purpose |
 |---|---|
 | `--workspace <directory>` | Select one exact existing directory without searching upward. `init` may establish a workspace there; every other workspace-aware command requires an existing `[workspace]`. |
+| `--okf-bundle <directory>` | Read one physical OKF bundle without workspace mounts. |
 | `--json` | Emit stable structured results. |
 | `--format text\|json` | Select output explicitly; JSON is the compatibility-equivalent of `--json`. |
 | `--color auto\|always\|never` | Control human terminal styling. |
 | `--quiet` | Suppress successful text output. |
 | `--version` | Print build version information. |
 | `--help` | Print the full command overview. |
+
+## Codex setup and team discovery
+
+```text
+factile setup codex [--offline] [--json]
+factile catalog --org <slug> [--json]
+```
+
+Both commands work without a workspace and require CLI 0.15.0 or later.
+On an older release, run `factile update` first.
+
+[Setup](../guides/agents-and-mcp.md) installs and verifies the user
+onboarding skill. An interactive terminal offers private Cloud sign-in
+when needed. `--offline`, `--quiet`, JSON and redirected streams skip
+Cloud. A successful JSON result includes `ready`, `skill_path`, `files`,
+`cloud` and `next`. Readiness covers the files only.
+
+With an authorized human session, `catalog` lists visible projects,
+knowledge bases and defaults. Confirm the account and membership with
+`factile auth status --json`. Use the requested or bound organization
+and ask if multiple memberships are possible and the choice is unclear.
+Discovery does not connect the checkout.
 
 ## Bootstrap and summary
 
@@ -108,9 +131,9 @@ ordinary discovery would choose another boundary.
 A lone `/path` reads a document first and lists only when no document exists at
 that path.
 
-All commands below are contextual and require a workspace except `auth`,
-explicit-directory `publish`, `bundle find`, and `bundle inspect`. Missing
-context returns `no_active_workspace`.
+Read-only knowledge commands and MCP can use `--okf-bundle` without a workspace.
+Other exceptions include `auth`, explicit-directory `publish`, `bundle find`, and
+`bundle inspect`. Missing workspace context returns `no_active_workspace`.
 
 ## Reader commands
 
@@ -128,12 +151,26 @@ factile validate <path> [--view <id>]
 factile ui       [--port <port>] [--no-open] [--dev-assets <url>] [--curator]
 ```
 
-`validate` automatically checks base OKF and optional schemas owned by each
+In a workspace, `validate` checks base OKF and optional schemas owned by each
 physical bundle. JSON separates `okf` and `concept_schemas` and adds
 `schema_diagnostics` for fields that need attention. A base or profile failure
 returns exit status `3`; an operational resource limit aborts without a report.
 Unknown types remain unprofiled, and writes do not enforce profiles. See
 [Validate concept schemas](../guides/concept-schemas.md) for a complete example.
+
+`factile validate /` checks the root bundle and each mount against the same
+reserved-file rules as Git import, including OKF 0.1, 0.2 and unversioned
+bundles. The root `index.md` of each bundle may have frontmatter. Subdirectory
+indexes and logs must be plain Markdown. In any `log.md`, use a real date alone
+in each level-two heading, for example `## 2026-09-11`. Put descriptions below
+it. List dates newest first to avoid an ordering warning. Validation leaves
+files and version declarations unchanged. See [fixing validation errors](../guides/troubleshooting.md#validation-failures-and-warnings).
+
+To check just the directory Git will import, run
+`factile --okf-bundle docs validate / --json` with the intended directory in
+place of `docs`. This excludes mounts and optional workspace schema checks.
+Use file extensions in Markdown links. Links to mounted documents may warn
+when checked outside the workspace.
 
 `ui` serves the embedded browser on loopback. Reader mode is the default;
 `--curator` enables local write routes. `--dev-assets` loads browser assets from
@@ -142,7 +179,7 @@ the given development server while keeping the local workspace API.
 The `link` command prints a URL, or a `url` field in JSON. The `open`, `list`,
 `read` and `stat` commands accept that URL or a quoted `#bundle/path` reference.
 New bundles get an ID during initialization. Use `init --assign-id` to give an
-existing bundle a permanent ID. See [Sharing and opening Factile links](/guides/references)
+existing bundle a permanent ID. See [Sharing and opening Factile links](/guides/references.md)
 for version selection, local discovery and desktop registration.
 
 ## Mount and view commands

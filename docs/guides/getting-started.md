@@ -5,15 +5,37 @@ description: Install Factile, create a workspace and root bundle, read local kno
 tags: [factile, cli, getting-started]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
+generated:
+  at: "2027-01-01T22:31:26.079630849Z"
+  by: factile/v0.14.0
 ---
 
 # Getting Started
 
-> The tagged v0.4.0 release already includes Root Layout v2, but predates the
-> human-first repeatable init reconciler below. Build this checkout to use that
-> newer init behavior until a later release is available.
+## Start with Codex
 
-Factile is one native binary. The recommended installation is:
+Install Factile and set up Codex in your own terminal.
+
+```bash
+npm install -g factile && factile setup codex
+```
+
+Already installed? Run `factile setup codex`. If you're on a version before
+0.15.0, run `factile update` first to get `setup` and `catalog`. Rerun setup
+after upgrades to refresh the skill.
+
+Setup offers to sign you in to Factile Cloud for team discovery if needed.
+Approve in a browser on any device and keep the link and code private.
+Use `factile setup codex --offline` to skip Cloud.
+
+Open Codex in a project and say **“Onboard this project to Factile.”**
+For a checkout with a reviewed `factile.project.toml`, say
+**“Get me started with this project.”** Review the proposed changes before
+approving them. See [agent setup](agents-and-mcp.md) for a running agent.
+
+## Install the CLI alone
+
+Factile is one native binary. Install it with npm.
 
 ```bash
 npm install -g factile

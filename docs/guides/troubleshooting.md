@@ -5,6 +5,9 @@ description: Diagnose workspace, bundle, path, revision, writability, Git, valid
 tags: [factile, cli, troubleshooting, errors]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
+generated:
+  at: "2027-01-01T21:46:09.4149264Z"
+  by: factile/v0.14.0
 ---
 
 # Troubleshooting
@@ -175,8 +178,18 @@ supported.
 
 ## Validation failures and warnings
 
-Malformed or missing frontmatter and an empty `type` are errors. Broken visible
-Markdown links are warnings. Scope validation to isolate a problem:
+For `invalid_reserved_file`, follow the reported path. For example,
+`/notes/log` refers to `log.md` under `/notes`. Change a heading like
+`## 2026-09-11 Added links` to `## 2026-09-11` and put `Added links` on the
+next line. Use a level-three heading for a subsection. Move any YAML from a
+log or subdirectory index into the body as ordinary text. Fix a read-only
+mount in its owning source and select the corrected revision.
+
+Malformed frontmatter is an error. In a workspace, a bundle declaring OKF 0.1,
+0.2 or no version requires frontmatter with a nonempty string `type` on ordinary
+Markdown files. For OKF 0.3 bundles and standalone validation, plain or
+untyped Markdown produces a `not_a_concept` warning.
+Broken visible Markdown links also warn. Narrow the path to isolate a problem.
 
 ```bash
 factile validate /guides --json

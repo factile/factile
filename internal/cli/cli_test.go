@@ -190,7 +190,7 @@ func TestCLIBareWorkspaceSummary(t *testing.T) {
 	if code != 4 {
 		t.Fatalf("empty summary exit code = %d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
-	if stdout.Len() != 0 || strings.TrimSpace(stderr.String()) != "No active Factile workspace." {
+	if stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "No active Factile workspace.\n") || !strings.Contains(stderr.String(), "factile setup codex") {
 		t.Fatalf("empty summary should report no active workspace, stdout=%s stderr=%s", stdout.String(), stderr.String())
 	}
 }

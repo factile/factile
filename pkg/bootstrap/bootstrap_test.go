@@ -891,7 +891,7 @@ func TestInitReportsInvalidAuthoredKnowledgeWithoutOverwritingIt(t *testing.T) {
 			path := filepath.Join(workspace, "docs", filename)
 			invalid := "# Authored but invalid " + filename + "\n"
 			if filename == "index.md" {
-				invalid = "---\ntitle: Invalid index\n---\n"
+				invalid = "---\ntitle: [unterminated\n---\n"
 			}
 			writeBootstrapTestFile(t, path, invalid)
 
@@ -915,8 +915,8 @@ func TestInitReportsInvalidAuthoredKnowledgeWithoutOverwritingIt(t *testing.T) {
 	}
 }
 
-func TestInitPreservesPlainOrVersionOnlyRootIndex(t *testing.T) {
-	for _, content := range []string{"# Authored index\n", "---\nokf_version: \"0.2\"\n---\n# Authored index\n", `---
+func TestInitPreservesRootIndex(t *testing.T) {
+	for _, content := range []string{"# Authored index\n", "---\ntitle: Authored index\n---\n", "---\nokf_version: \"0.2\"\n---\n# Authored index\n", `---
 okf_version: "0.3"
 license: 'MIT' # authored
 x-example: {nested: keep}

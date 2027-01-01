@@ -1774,41 +1774,40 @@ func (w *LocalWorkspace) validateConcept(mount vfs.Mount, conceptID string) (*sc
 	if err != nil {
 		return nil, nil, NormalizeError(err)
 	}
+	logical := cleanVirtualJoin(mount.MountPath, conceptID)
+	reserved := okf.IsReservedFile(conceptID + ".md")
 	doc, err := okf.ParseConcept(conceptID, data)
-	if mount.Portable {
-		logical := cleanVirtualJoin(mount.MountPath, conceptID)
-		reserved := okf.IsReservedFile(conceptID + ".md")
-		if err != nil {
-			if reserved {
-				return nil, []ValidationIssue{{Severity: "error", Code: "invalid_reserved_file", Path: logical, Message: err.Error()}}, nil
-			}
-			if !okf.FrontmatterStarts(string(data)) {
-				return nil, []ValidationIssue{{Severity: "warning", Code: "not_a_concept", Path: logical, Message: "Markdown has no concept frontmatter"}}, nil
-			}
-			return nil, []ValidationIssue{{Severity: "error", Code: ErrOKFParse, Path: logical, Message: err.Error()}}, nil
-		}
-		if !reserved && !typedConcept(doc) {
-			return nil, []ValidationIssue{{Severity: "warning", Code: "not_a_concept", Path: logical, Message: "Markdown has no nonempty concept type"}}, nil
-		}
-		concept := conceptFromDoc(mount, doc, data)
-		item := validationItem(concept, data)
-		return &item, portableValidation(mount, doc, concept), nil
-	}
 	if err != nil {
-		if strings.HasSuffix(conceptID, "index") && okf.IsReservedFile(conceptID+".md") {
-			return nil, []ValidationIssue{{Severity: "error", Code: "invalid_reserved_file", Message: "Index frontmatter is only permitted at the bundle root with an okf_version key", Path: cleanVirtualJoin(mount.MountPath, conceptID)}}, nil
+		issue := ValidationIssue{Severity: "error", Code: ErrOKFParse, Path: logical, Message: err.Error()}
+		delimited := okf.FrontmatterStarts(string(data))
+		if delimited && errors.Is(err, okf.ErrMissingFrontmatter) {
+			issue.Message = "Unclosed YAML frontmatter. Add a line containing only --- before the Markdown body."
 		}
-
-		return nil, []ValidationIssue{{
-			Severity:  "error",
-			Code:      ErrOKFParse,
-			Message:   err.Error(),
-			Path:      cleanVirtualJoin(mount.MountPath, okf.NormalizeConceptID(conceptID)),
-			ConceptID: okf.NormalizeConceptID(conceptID),
-		}}, nil
+		switch {
+		case reserved:
+			issue.Code = "invalid_reserved_file"
+			if conceptID != "index" && delimited {
+				issue.Message = reservedFrontmatterMessage
+			}
+		case !mount.Portable:
+			issue.ConceptID = conceptID
+		case errors.Is(err, okf.ErrMissingFrontmatter) && !delimited:
+			issue.Severity, issue.Code, issue.Message = "warning", "not_a_concept", "Markdown has no concept frontmatter"
+		}
+		return nil, []ValidationIssue{issue}, nil
+	}
+	if mount.Portable && !reserved && !typedConcept(doc) {
+		return nil, []ValidationIssue{{Severity: "warning", Code: "not_a_concept", Path: logical, Message: "Markdown has no nonempty concept type"}}, nil
 	}
 	concept := conceptFromDoc(mount, doc, data)
 	item := validationItem(concept, data)
+	// The physical root determines which index may carry metadata, regardless of reader mode.
+	if reserved {
+		return &item, portableReservedIssues(mount, doc), nil
+	}
+	if mount.Portable {
+		return &item, portableValidation(concept), nil
+	}
 	return &item, validateDocument(concept.Path, doc), nil
 }
 

@@ -490,6 +490,24 @@ if ! command -v script >/dev/null; then
   exit 1
 fi
 
+# Exercise the real terminal gate with a disposable user and no login.
+(
+  export HOME="$tmpdir/setup-home" FACTILE_CONFIG_DIR="$tmpdir/setup-home/config"
+  export FACTILE_SERVER=http://127.0.0.1:1 FACTILE_TOKEN=
+  mkdir -p "$HOME" "$tmpdir/setup-checkout"
+  cd "$tmpdir/setup-checkout"
+  printf 'no\n' | script -qec "\"$factile_bin\" setup codex" /dev/null > "$tmpdir/setup.txt"
+  require_contains "$tmpdir/setup.txt" 'Sign in to Factile Cloud (http://127.0.0.1:1)'
+  require_contains "$tmpdir/setup.txt" 'Continuing locally'
+  require_not_contains "$tmpdir/setup.txt" 'Device code'
+  test -f "$HOME/.agents/skills/factile-onboard/SKILL.md"
+  for option in --offline --json --quiet; do
+    printf 'no\n' | script -qec "\"$factile_bin\" setup codex $option" /dev/null > "$tmpdir/setup-skipped.txt"
+    require_not_contains "$tmpdir/setup-skipped.txt" 'Sign in to Factile Cloud'
+  done
+  test -z "$(find . -mindepth 1 -print -quit)"
+)
+
 interactive_workspace="$tmpdir/interactive-workspace"
 mkdir -p "$interactive_workspace"
 printf '../outside\nknowledge\nInteractive Guide\nInteractive project knowledge.\n\n' |
