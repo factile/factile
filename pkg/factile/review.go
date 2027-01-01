@@ -155,3 +155,49 @@ func reviewExclusion(state okf.ReviewState, opts SearchOptions) string {
 	}
 	return strings.Join(reasons, ",")
 }
+
+// ReviewImpact compares a single observed concept and follows only its
+// direct inbound evidence and document links within the authorized mount.
+func (w *LocalWorkspace) ReviewImpact(ctx context.Context, path, previous string) (ReviewListResult, error) {
+	if !strings.HasPrefix(previous, "sha256:") || len(previous) != 71 || strings.Trim(previous[7:], "0123456789abcdef") != "" {
+		return ReviewListResult{}, NewError(ErrRevisionRequired, "Use the previous concept.revision from factile read.")
+	}
+	op, err := w.forProject(ctx, path)
+	if err != nil {
+		return ReviewListResult{}, err
+	}
+	result, err := op.Read(ctx, path, ReadOptions{})
+	if err != nil {
+		return ReviewListResult{}, err
+	}
+	concept := result.Concept
+	queue, err := op.ListReview(ctx, concept.Path, "")
+	if err != nil || concept.Revision == previous {
+		return queue, err
+	}
+	graph, err := op.Graph(ctx, concept.Path, GraphOptions{Depth: 1})
+	if err != nil {
+		return ReviewListResult{}, err
+	}
+	if len(queue.Documents) == 0 {
+		queue.Documents = append(queue.Documents, ReviewListItem{Concept: summaryFromConcept(concept), Origin: concept.origin})
+	}
+	queue.Documents[0].Reasons = append(queue.Documents[0].Reasons, "revision_changed")
+	reasons := map[string]string{}
+	for _, edge := range graph.Edges {
+		if edge.To != concept.Path || edge.From == concept.Path {
+			continue
+		}
+		if edge.Kind == "source_reference" {
+			reasons[edge.From] = "changed_evidence"
+		} else if reasons[edge.From] == "" {
+			reasons[edge.From] = "changed_dependency"
+		}
+	}
+	for _, node := range graph.Nodes {
+		if reason := reasons[node.Concept.Path]; reason != "" {
+			queue.Documents = append(queue.Documents, ReviewListItem{Concept: node.Concept, Origin: concept.origin, Reasons: []string{reason}})
+		}
+	}
+	return queue, nil
+}

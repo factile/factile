@@ -3,6 +3,7 @@ package remotesource
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/factile/factile/pkg/vfs"
@@ -17,10 +18,11 @@ type ProjectIssue struct {
 type ProjectDetail struct {
 	OrganizationSlug string `json:"organization_slug"`
 	Project          struct {
-		ID      string `json:"project_id"`
-		Slug    string `json:"slug"`
-		Title   string `json:"title"`
-		Version int    `json:"version"`
+		ID                    string `json:"project_id"`
+		AgentProposalsEnabled bool   `json:"agent_proposals_enabled"`
+		Slug                  string `json:"slug"`
+		Title                 string `json:"title"`
+		Version               int    `json:"version"`
 	} `json:"project"`
 	Sources  []vfs.ProjectSource `json:"sources"`
 	Issues   []ProjectIssue      `json:"issues"`
@@ -81,18 +83,37 @@ func (c *Client) Project(ctx context.Context, ref vfs.ProjectReference) (*Client
 	return session, p, nil
 }
 
-type ProposalRequest struct {
-	BundleLinkID     string `json:"bundle_link_id"`
+type RelatedChange struct {
 	Path             string `json:"path"`
-	ExpectedRevision string `json:"expected_revision"`
-	ExpectedChannel  string `json:"expected_channel"`
-	Reason           string `json:"reason"`
-	Evidence         string `json:"evidence"`
 	ProposedMarkdown string `json:"proposed_markdown"`
+	Title            string `json:"title,omitempty"`
+	Type             string `json:"type,omitempty"`
+}
+
+type ProposalRequest struct {
+	ProjectID        string          `json:"project_id,omitempty"`
+	SourceURI        string          `json:"source_uri,omitempty"`
+	ExpectedOrigin   string          `json:"expected_origin,omitempty"`
+	Kind             string          `json:"kind,omitempty"`
+	Trigger          string          `json:"trigger,omitempty"`
+	Impact           string          `json:"impact,omitempty"`
+	Uncertainty      string          `json:"uncertainty,omitempty"`
+	Title            string          `json:"title,omitempty"`
+	Type             string          `json:"type,omitempty"`
+	Related          []RelatedChange `json:"related,omitempty"`
+	BundleLinkID     string          `json:"bundle_link_id"`
+	Path             string          `json:"path"`
+	ExpectedRevision string          `json:"expected_revision"`
+	ExpectedChannel  string          `json:"expected_channel"`
+	Reason           string          `json:"reason"`
+	Evidence         string          `json:"evidence"`
+	ProposedMarkdown string          `json:"proposed_markdown,omitempty"`
 }
 
 type Proposal struct {
 	ProposalRequest
+	GitCommit       string `json:"git_commit,omitempty"`
+	Version         int    `json:"version,omitempty"`
 	ID              string `json:"proposal_id"`
 	Origin          string `json:"origin"`
 	Status          string `json:"status"`
@@ -109,6 +130,16 @@ func (c *Client) Propose(ctx context.Context, request ProposalRequest) (Proposal
 	_, err := c.doJSON(ctx, http.MethodPost, "/api/v1/catalog/proposals", nil, request, "", &result)
 	if err != nil {
 		return Proposal{}, err
+	}
+	if request.Kind != "" && (result.Status == "duplicate" || result.Status == "unchanged") {
+		return Proposal{Status: result.Status}, nil
+	}
+	if request.Kind != "" && (result.ProjectID != request.ProjectID || result.SourceURI != request.SourceURI ||
+		result.Origin != request.ExpectedOrigin || result.Kind != request.Kind || result.CanReview ||
+		result.Title != request.Title || result.Type != request.Type || result.ProposedMarkdown != request.ProposedMarkdown ||
+		!slices.Equal(result.Related, request.Related) ||
+		(result.Status == "pending") != (result.Origin == "cloud")) {
+		return Proposal{}, &Error{Code: ErrRemoteSourceUnavailable, Message: "Unexpected contribution receipt."}
 	}
 	if result.ID == "" || result.BundleLinkID != request.BundleLinkID || result.Path != request.Path ||
 		result.ExpectedRevision != request.ExpectedRevision || result.ExpectedChannel != request.ExpectedChannel ||

@@ -74,6 +74,7 @@ func newProjectFixture(t *testing.T) *projectFixture {
 			detail := remotesource.ProjectDetail{OrganizationSlug: "acme", Sources: []vfs.ProjectSource{follow, pin}, Complete: true, Issues: []remotesource.ProjectIssue{}}
 			detail.Project.ID = "project_123"
 			detail.Project.Slug = "forecast"
+			detail.Project.AgentProposalsEnabled = mode != "disabled"
 			switch mode {
 			case "wrong-id":
 				detail.Project.ID = "project_other"
@@ -204,6 +205,9 @@ func newProjectFixture(t *testing.T) *projectFixture {
 			}
 			if mode == "wrong-link-receipt" {
 				response.BundleLinkID = "replacement-link"
+			}
+			if mode == "incomplete-receipt" {
+				response.Related = nil
 			}
 			if source.Origin != "cloud" {
 				response.Status = "handoff"
@@ -685,4 +689,43 @@ func TestProjectDeduplicatesPinnedDescriptorAndChecksOnline(t *testing.T) {
 	t.Setenv("FACTILE_SERVER", offline.URL)
 	projectError(t, dir, "remote_source_unavailable", "read", "/existing/guide")
 	projectError(t, dir, "remote_source_unavailable", "read", "#git/guide")
+}
+
+func TestAutonomousProjectContributions(t *testing.T) {
+	fixture := newProjectFixture(t)
+	dir := t.TempDir()
+	runCLIJSON[remotesource.ProjectDetail](t, "--workspace", dir, "connect", projectName, "--json")
+	req := remotesource.ProposalRequest{
+		ProjectID: "project_123", Kind: "correction", ExpectedOrigin: "cloud", Trigger: "incident",
+		SourceURI: "factile://acme/rules", BundleLinkID: "rules-link", Path: rulePath, ExpectedChannel: "stable", ExpectedRevision: "rev1",
+		Evidence: "ticket", Reason: "correction", Impact: "Both projects", Uncertainty: "Local only", ProposedMarkdown: "new text\n",
+		Related: []remotesource.RelatedChange{{Path: ruleMount + "/rules", Title: "Recovery", Type: "Guide", ProposedMarkdown: "New guide.\n"}},
+	}
+	data, _ := json.Marshal(req)
+	result := runCLIJSONWithInput[remotesource.Proposal](t, bytes.NewReader(data), "--workspace", dir, "propose", "--input", "-", "--json")
+	if result.Status != "pending" || len(result.Related) != 1 || result.Related[0].Path != "/rules" {
+		t.Fatalf("unexpected receipt: %#v", result)
+	}
+	ws := factile.NewWorkspace(factile.WorkspaceOptions{Workspace: dir})
+	for _, mode := range []string{"disabled", "preview", "replacement-link", "updated", "revoked"} {
+		fixture.mode.Store(mode)
+		if _, err := ws.Propose(t.Context(), rulePath, req); err == nil {
+			t.Fatalf("allowed %s", mode)
+		}
+	}
+	fixture.mode.Store("")
+	for _, path := range []string{rulePath, gitPath, "/local"} {
+		req.Related[0].Path = path
+		if _, err := ws.Propose(t.Context(), rulePath, req); err == nil {
+			t.Fatalf("allowed related %s", path)
+		}
+	}
+	if fixture.posts.Load() != 1 {
+		t.Fatal("unexpected submission")
+	}
+	fixture.mode.Store("incomplete-receipt")
+	req.Related[0].Path = ruleMount + "/rules"
+	if _, err := ws.Propose(t.Context(), rulePath, req); err == nil {
+		t.Fatal("accepted a receipt missing part of the group")
+	}
 }

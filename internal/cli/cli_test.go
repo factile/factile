@@ -3712,6 +3712,9 @@ func TestCLIReviewList(t *testing.T) {
 	if exit != 0 || !strings.Contains(stdout.String(), "No documents need review") {
 		t.Fatalf("empty review result: %d %s %s", exit, &stdout, &stderr)
 	}
+	if Run(context.Background(), []string{"--workspace", root, "review", "list", "--since-rev", ""}, nil, &stdout, &stderr) == 0 {
+		t.Fatal("an empty prior revision must not run a workspace-wide review")
+	}
 	guide := runCLIJSON[factile.ConceptResult](t, "--workspace", root, "--json", "read", "/guide")
 	reviewed := runCLIJSON[factile.ConceptResult](t, "--workspace", root, "--json", "review", "/guide", "--rev", guide.Concept.Revision)
 	if reviewed.Concept.ReviewState == nil || len(reviewed.Concept.ReviewState.Verified) != 1 {

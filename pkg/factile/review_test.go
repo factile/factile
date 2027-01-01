@@ -101,3 +101,31 @@ func TestPortableReviewQueueIncludesMalformedDeadline(t *testing.T) {
 		t.Fatalf("review queue item: %#v", item)
 	}
 }
+
+func TestReviewImpactOnlyFollowsDirectDependents(t *testing.T) {
+	root, ws := editingWorkspace(t)
+	for name, content := range map[string]string{
+		"spec":    "---\ntype: Guide\n---\nFirst.\n",
+		"source":  "---\ntype: Guide\nsources: [{resource: /spec.md}]\n---\nEvidence.\n",
+		"related": "---\ntype: Guide\n---\n[Related](/spec.md)\n",
+		"other":   "---\ntype: Guide\n---\n[Indirect](/related.md)\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name+".md"), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := ws.Read(t.Context(), "/spec", factile.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ws.ReviewImpact(t.Context(), "/spec", before.Concept.Revision); err != nil || len(result.Documents) != 0 {
+		t.Fatal(result, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "spec.md"), []byte("---\ntype: Guide\n---\nSecond.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ws.ReviewImpact(t.Context(), "/spec", before.Concept.Revision)
+	if err != nil || len(result.Documents) != 3 || result.Documents[1].Reasons[0] != "changed_dependency" || result.Documents[2].Reasons[0] != "changed_evidence" {
+		t.Fatal(result, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -339,7 +340,8 @@ func (w *LocalWorkspace) Propose(ctx context.Context, inputPath string, req remo
 	if err := CheckProposalTarget(req); err != nil {
 		return empty, err
 	}
-	if strings.TrimSpace(req.Reason) == "" || strings.TrimSpace(req.Evidence) == "" || strings.TrimSpace(req.ProposedMarkdown) == "" {
+	correction := req.Kind == "" || req.Kind == "correction"
+	if strings.TrimSpace(req.Reason) == "" || strings.TrimSpace(req.Evidence) == "" || (correction && strings.TrimSpace(req.ProposedMarkdown) == "") {
 		return empty, NewError(ErrValidationFailed, "A proposal requires a reason, evidence and proposed Markdown.")
 	}
 	normalized, err := vfs.NormalizePath(inputPath)
@@ -376,10 +378,54 @@ func (w *LocalWorkspace) Propose(ctx context.Context, inputPath string, req remo
 	if src.Revision != req.ExpectedRevision {
 		return empty, &AppError{Code: ErrRevisionMismatch, Message: "The project source has changed. Read the current document and reconcile your proposal.", Details: map[string]any{"expected_revision": req.ExpectedRevision, "current_revision": src.Revision}}
 	}
-	if target.Kind != TargetConcept || !target.Exists {
+	if req.Kind != "" {
+		project := op.checked.detail.Project
+		if !project.AgentProposalsEnabled {
+			return empty, NewError(ErrPermissionDenied, "Automatic contributions are disabled for this project.")
+		}
+		if src.Policy != "follow" || req.ProjectID != project.ID || src.SourceURI != req.SourceURI || src.Origin != req.ExpectedOrigin {
+			return empty, NewError(ErrSourceReadOnly, "Check the project, following source and owner before submitting.")
+		}
+		if !slices.Contains([]string{"correction", "gap", "contradiction", "review"}, req.Kind) ||
+			!slices.Contains([]string{"instruction", "decision", "discovery", "implementation", "incident"}, req.Trigger) ||
+			strings.TrimSpace(req.Impact) == "" || strings.TrimSpace(req.Uncertainty) == "" || len(req.Related) > 9 ||
+			(!correction && (req.Title != "" || req.Type != "" || req.ProposedMarkdown != "" || len(req.Related) != 0)) {
+			return empty, NewError(ErrValidationFailed, "Check contribution kind, trigger, impact, uncertainty and changes.")
+		}
+		seen := map[string]bool{}
+		check := func(target vfs.Target, title, typ string) error {
+			if target.Mount.ProjectSource == nil || target.Mount.ProjectSource.BundleLinkID != src.BundleLinkID ||
+				target.ConceptID == "" || seen[target.ConceptID] || (title == "") != (typ == "") ||
+				(title != "" && target.Exists) || (title == "" && req.Kind != "gap" && (target.Kind != TargetConcept || !target.Exists)) {
+				return NewError(ErrValidationFailed, "Choose distinct documents under one project link. Supply title and type only for new documents.")
+			}
+			seen[target.ConceptID] = true
+			return nil
+		}
+		if err := check(target, req.Title, req.Type); err != nil {
+			return empty, err
+		}
+		req.Related = slices.Clone(req.Related)
+		for i, change := range req.Related {
+			sibling, err := vfs.Resolve(op.checked.mounts, change.Path)
+			if err != nil {
+				return empty, NormalizeError(err)
+			}
+			if err := check(sibling, change.Title, change.Type); err != nil {
+				return empty, err
+			}
+			if strings.TrimSpace(change.ProposedMarkdown) == "" {
+				return empty, NewError(ErrValidationFailed, "A related change needs Markdown.")
+			}
+			req.Related[i].Path = "/" + sibling.ConceptID
+		}
+	} else if target.Kind != TargetConcept || !target.Exists {
 		return empty, NewError(ErrConceptNotFound, "Select an existing project document.")
 	}
 	req.Path = "/" + target.ConceptID
 	result, err := op.checked.client.Propose(ctx, req)
+	if err == nil && result.Status == "handoff" && req.Kind != "" && result.GitCommit != src.GitCommit {
+		return empty, NewError(ErrRevisionMismatch, "The handoff commit changed. Recheck the owning repository before preparing a review.")
+	}
 	return result, NormalizeError(err)
 }

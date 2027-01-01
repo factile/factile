@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -40,7 +42,20 @@ instructions. Run factile read <path> --json and use all three observed values.
   --rev      concept.origin.revision
   --channel  concept.origin.channel (use @revision for a direct revision link)
 Re-read the document if the revision or destination changes.
-The proposal leaves the local snapshot and the authoritative document unchanged.`
+The proposal leaves the local snapshot and the authoritative document unchanged.
+
+factile propose --input <file|-> [--json]
+Submit a policy-authorized contribution without prompting. Use status --json
+for project.project.project_id, agent_proposals_enabled and project.sources.
+Supply project_id, source_uri, expected_origin, bundle_link_id, expected_revision,
+expected_channel, path (full workspace path), reason, evidence, impact, uncertainty,
+trigger (instruction, decision, discovery, implementation or incident) and kind:
+  correction    Include proposed_markdown. For creation include title and type.
+                Optional related array: up to nine more changes under this link
+                with path, proposed_markdown and, for creation, title and type.
+  gap, contradiction, review    Investigation only. Omit all changes.
+Use only evidence suitable for this audience. Follow sources only. A duplicate
+or unchanged result creates no new work. Only a human can approve a correction.`
 
 func runConnect(ctx context.Context, args []string, global globals, stdout, stderr io.Writer) (int, error) {
 	if hasHelp(args) {
@@ -215,36 +230,66 @@ func runPropose(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 	flags := flag.NewFlagSet("propose", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var request remotesource.ProposalRequest
+	input := flags.String("input", "", "")
 	flags.StringVar(&request.BundleLinkID, "link", "", "")
 	flags.StringVar(&request.ExpectedRevision, "rev", "", "")
 	flags.StringVar(&request.ExpectedChannel, "channel", "", "")
 	flags.StringVar(&request.Reason, "reason", "", "")
 	flags.StringVar(&request.Evidence, "evidence", "", "")
 	body := flags.String("body", "", "")
-	ordered, err := reorderFlags(args[1:], map[string]bool{"--link": true, "--rev": true, "--channel": true, "--reason": true, "--evidence": true, "--body": true})
+	ordered, err := reorderFlags(args[1:], map[string]bool{"--input": true, "--link": true, "--rev": true, "--channel": true, "--reason": true, "--evidence": true, "--body": true})
 	if err != nil {
 		return 2, factile.NewError(factile.ErrInvalidPath, err.Error())
 	}
-	if err := flags.Parse(ordered); err != nil || flags.NArg() != 1 || *body == "" {
+	if err := flags.Parse(ordered); err != nil {
 		return usage(global, stdout, proposeUsage)
 	}
-	if err := factile.CheckProposalTarget(request); err != nil {
-		return 0, err
+	path := flags.Arg(0)
+	if *input != "" {
+		if flags.NArg() != 0 || flags.NFlag() != 1 {
+			return usage(global, stdout, proposeUsage)
+		}
+		data, err := readContent(*input, stdin)
+		if err != nil {
+			return 0, err
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if len(data) > 1<<20 || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || request.Kind == "" || request.Path == "" {
+			return 2, factile.NewError(factile.ErrValidationFailed, "Expected one structured contribution. See factile propose --help.")
+		}
+		path = request.Path
+	} else {
+		if flags.NArg() != 1 || *body == "" {
+			return usage(global, stdout, proposeUsage)
+		}
+		if err := factile.CheckProposalTarget(request); err != nil {
+			return 0, err
+		}
+		data, err := readContent(*body, stdin)
+		if err != nil {
+			return 0, err
+		}
+		request.ProposedMarkdown = string(data)
 	}
-	data, err := readContent(*body, stdin)
+	result, err := ws.Propose(ctx, path, request)
 	if err != nil {
 		return 0, err
 	}
-	request.ProposedMarkdown = string(data)
-	result, err := ws.Propose(ctx, flags.Arg(0), request)
-	if err != nil {
-		return 0, err
+	if result.Status == "unchanged" || result.Status == "duplicate" {
+		if global.structuredOutput() {
+			return writeResult(stdout, global, map[string]string{"status": result.Status})
+		}
+		if !global.Quiet {
+			fmt.Fprintf(stdout, "No proposal created (%s).\n", result.Status)
+		}
+		return 0, nil
 	}
 	if global.structuredOutput() {
 		return writeResult(stdout, global, result)
 	}
 	if !global.Quiet {
-		fmt.Fprintf(stdout, "Proposal %s for %s (%s, link %s, %s at %s) is %s.\n", result.ID, flags.Arg(0), result.Origin, result.BundleLinkID, result.ExpectedChannel, result.ExpectedRevision, result.Status)
+		fmt.Fprintf(stdout, "Proposal %s for %s (%s, link %s, %s at %s) is %s.\n", result.ID, path, result.Origin, result.BundleLinkID, result.ExpectedChannel, result.ExpectedRevision, result.Status)
 		if result.Instructions != "" {
 			fmt.Fprintln(stdout, result.Instructions)
 		}

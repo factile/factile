@@ -313,7 +313,7 @@ fail closed). Without a usable snapshot, the read fails with
 
 ## Connect a team project
 
-Use CLI 0.13.0 or later and a server with project support. In Cloud, choose
+Use CLI 0.13 or later and a server with project support. In Cloud, choose
 **Library → Add to project**. Copy the first connection command from the
 project page and run it at the root of each checkout. For example:
 
@@ -337,6 +337,66 @@ For a correction, use `factile read <path> --json` to inspect the source
 and `factile propose --help` for the required revision, link, channel and
 evidence. Cloud proposals await review. Git and external sources return
 instructions for contacting the maintainer.
+
+### Engineering contributions
+
+Structured contributions require CLI 0.14 or later and Server 0.8 or later.
+Anyone who submits or revises the draft needs a different human reviewer
+to approve it.
+
+In Cloud, a manager enables automatic proposals under Projects → Project
+defaults. A project can opt out under Edit project. These settings grant no
+access to knowledge. A coding agent with an authorized connection uses
+`factile status --json` to check `project.project.agent_proposals_enabled` and
+find its project ID and following sources. Agent accounts must use the
+structured submission below. Older clients can still submit manual human
+corrections. Keep MCP read-only.
+
+Use `factile read <path> --json` first. The document revision is for local
+comparisons. For proposals use the source revision from `concept.origin`.
+For a new document, use the source selectors observed on the intended parent
+mount. Supply a full workspace path for every change. Example with synthetic
+values to replace with the observed project and source fields:
+
+```sh
+factile propose --input - --json <<'JSON'
+{
+  "project_id": "project_example",
+  "bundle_link_id": "link_example",
+  "source_uri": "factile://acme/engineering",
+  "expected_origin": "cloud",
+  "expected_channel": "stable",
+  "expected_revision": "observed-source-revision",
+  "path": "/library/engineering/setup",
+  "kind": "correction",
+  "trigger": "discovery",
+  "reason": "The pinned reader lacks the contribution commands.",
+  "evidence": "Reader version and propose --help in the test checkout.",
+  "impact": "All developers using this setup.",
+  "uncertainty": "Standalone installations may differ.",
+  "proposed_markdown": "Keep the pinned reader for checks. Run proposals with a separate CLI that supports --input.\n",
+  "related": [
+    {"path": "/library/engineering/compatibility", "type": "Guide", "title": "Compatibility", "proposed_markdown": "Check both binaries with version before choosing a command.\n"}
+  ]
+}
+JSON
+```
+
+Use `title` and `type` together only for new documents. One proposal covers
+up to ten documents within one link, reviewed and published together. Omit
+`related` for a single document. For `gap`, `contradiction` or `review` omit all
+Markdown, creation fields and related edits. Include a stable question or
+finding in `reason` so repeated reports can be recognized. Keep private
+material out of evidence and handoffs. Check `factile propose --help` for
+the full set of triggers. A pending submission needs independent human review.
+Git and external handoffs do not send messages or open pull requests.
+An unchanged or duplicate result adds no new item.
+
+During follow-up, pass the previously observed **document** revision to
+`factile review list <path> --since-rev <concept.revision> --json`. It checks
+freshness and reports direct source or link dependencies when that document
+changed. Inspect those documents before reporting a problem. For a narrower
+freshness check use `factile review list <path>`. Both commands are read-only.
 
 ## Factile Cloud Authentication, Remote Mounts, and Publishing
 

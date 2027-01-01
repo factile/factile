@@ -21,7 +21,7 @@ func optionalReviewBool(value string) (*bool, error) {
 	return &result, nil
 }
 
-func runReview(ctx context.Context, ws factile.Workspace, args []string, global globals, stdout io.Writer) (int, error) {
+func runReview(ctx context.Context, ws *factile.LocalWorkspace, args []string, global globals, stdout io.Writer) (int, error) {
 	if len(args) > 1 && args[1] == "list" {
 		return runReviewList(ctx, ws, args[1:], global, stdout)
 	}
@@ -49,15 +49,23 @@ func runReview(ctx context.Context, ws factile.Workspace, args []string, global 
 	return writeConceptConfirmation(stdout, global, "Reviewed", result)
 }
 
-func runReviewList(ctx context.Context, ws factile.Workspace, args []string, global globals, stdout io.Writer) (int, error) {
-	const help = "factile review list [path] [--evaluated-at <datetime>]"
+func runReviewList(ctx context.Context, ws *factile.LocalWorkspace, args []string, global globals, stdout io.Writer) (int, error) {
+	const help = "factile review list [path] [--evaluated-at <datetime>]\nfactile review list <document-path> --since-rev <prior-concept-revision>\nCheck freshness and direct dependents of a changed document. No automatic writes."
 	if hasHelp(args) {
 		return showUsage(stdout, help)
 	}
 	fs := flag.NewFlagSet("review list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	at := fs.String("evaluated-at", "", "")
-	ordered, err := reorderFlags(args[1:], map[string]bool{"--evaluated-at": true})
+	var since string
+	fs.Func("since-rev", "", func(value string) error {
+		if value == "" {
+			return fmt.Errorf("expected a prior concept revision")
+		}
+		since = value
+		return nil
+	})
+	ordered, err := reorderFlags(args[1:], map[string]bool{"--evaluated-at": true, "--since-rev": true})
 	if err != nil {
 		return 2, err
 	}
@@ -71,7 +79,15 @@ func runReviewList(ctx context.Context, ws factile.Workspace, args []string, glo
 	if fs.NArg() == 1 {
 		path = fs.Arg(0)
 	}
-	result, err := ws.ListReview(ctx, path, *at)
+	var result factile.ReviewListResult
+	if since != "" {
+		if fs.NArg() != 1 || *at != "" {
+			return usage(global, stdout, help)
+		}
+		result, err = ws.ReviewImpact(ctx, path, since)
+	} else {
+		result, err = ws.ListReview(ctx, path, *at)
+	}
 	if err != nil {
 		return 0, err
 	}
