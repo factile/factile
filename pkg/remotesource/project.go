@@ -33,21 +33,16 @@ func (p ProjectDetail) Reference() vfs.ProjectReference {
 	return vfs.ProjectReference{Name: p.OrganizationSlug + "/" + p.Project.Slug, ID: p.Project.ID}
 }
 
-// Project binds the catalog request and all snapshot reads in this operation to
-// the same authenticated server and organization. Neither comes from a URL in a checkout.
-func (c *Client) Project(ctx context.Context, ref vfs.ProjectReference) (*Client, ProjectDetail, error) {
-	var p ProjectDetail
-	if !vfs.ValidProjectName(ref.Name) {
-		return nil, p, &Error{Code: ErrValidationFailed, Message: "Expected organization/project."}
-	}
-	org, slug, _ := strings.Cut(ref.Name, "/")
+// organizationSession binds one operation to the user's server, account and
+// requested organization without changing their saved organization.
+func (c *Client) organizationSession(ctx context.Context, org string) (*Client, error) {
 	server, err := c.Server()
 	if err != nil {
-		return nil, p, err
+		return nil, err
 	}
 	tok, err := c.Auth.EnsureToken(ctx, server)
 	if err != nil {
-		return nil, p, mapAuthError(err)
+		return nil, mapAuthError(err)
 	}
 	if tok.Source == "stored" && (tok.OrganizationSlug != org || tok.OrganizationID == "") {
 		principal, err := c.Auth.FetchPrincipal(ctx, server, tok.AccessToken, "")
@@ -58,7 +53,10 @@ func (c *Client) Project(ctx context.Context, ref vfs.ProjectReference) (*Client
 			}
 		}
 		if err != nil {
-			return nil, p, mapAuthError(err)
+			return nil, mapAuthError(err)
+		}
+		if tok.PrincipalID != "" && principal.PrincipalID != tok.PrincipalID {
+			return nil, &Error{Code: ErrPermissionDenied, Message: "The active Factile account does not match the signed-in account."}
 		}
 		tok.OrganizationID = ""
 		for _, candidate := range principal.Organizations {
@@ -68,10 +66,24 @@ func (c *Client) Project(ctx context.Context, ref vfs.ProjectReference) (*Client
 			}
 		}
 		if tok.OrganizationID == "" {
-			return nil, p, &Error{Code: ErrPermissionDenied, Message: "Project organization unavailable to this account."}
+			return nil, &Error{Code: ErrPermissionDenied, Message: "Organization unavailable to this account."}
 		}
 	}
-	session := &Client{Auth: c.Auth, ServerURL: server, projectToken: &tok}
+	return &Client{Auth: c.Auth, ServerURL: server, projectToken: &tok}, nil
+}
+
+// Project binds the catalog request and all snapshot reads in this operation to
+// the same authenticated server and organization. Neither comes from a URL in a checkout.
+func (c *Client) Project(ctx context.Context, ref vfs.ProjectReference) (*Client, ProjectDetail, error) {
+	var p ProjectDetail
+	if !vfs.ValidProjectName(ref.Name) {
+		return nil, p, &Error{Code: ErrValidationFailed, Message: "Expected organization/project."}
+	}
+	org, slug, _ := strings.Cut(ref.Name, "/")
+	session, err := c.organizationSession(ctx, org)
+	if err != nil {
+		return nil, p, err
+	}
 	_, err = session.doJSON(ctx, http.MethodGet, "/api/v1/catalog/projects/"+slug, nil, nil, "", &p)
 	if err != nil {
 		return nil, ProjectDetail{}, err

@@ -3,11 +3,15 @@
 This directory contains npm package templates and release helpers for the
 Factile CLI.
 
-The public user-facing install command is:
+Install Factile and set up Codex in your own terminal.
 
 ```bash
-npm install -g factile
+npm install -g factile && factile setup codex
 ```
+
+For an existing installation, run `factile setup codex`. Versions before
+0.15.0 lack `setup` and `catalog`, so run `factile update` first.
+npm installs only the CLI. Keep setup out of package lifecycle hooks.
 
 Package roles:
 
@@ -30,9 +34,9 @@ node packaging/npm/scripts/smoke-test.mjs --packages-dir /tmp/factile-npm
 ```
 
 The smoke installs the packed native binary into a clean npm project, confirms
-workspace-free commands fail without creating state, inspects a detached
-bundle, checks the packaged one-command onboarding guidance, initializes the v2
-workspace layout, and exercises contextual reads.
+the install leaves skills alone, runs setup twice in a disposable home
+and checks both packaged READMEs. It also tests workspace-free status,
+detached bundle inspection, workspace initialization and contextual reads.
 
 Release publishing runs from `.github/workflows/release.yml` after GoReleaser
 creates the GitHub Release archives.

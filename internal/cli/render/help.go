@@ -22,6 +22,7 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 		return err
 	}
 	if err := r.renderHelpSection(w, "Start here", []helpItem{
+		{command: "factile setup codex", description: "Install the onboarding skill for this user. Agents see factile setup --help"},
 		{command: "factile connect [organization/project]", description: "Connect or refresh a Cloud project and its read-only knowledge"},
 		{command: "factile init", description: "Set up or reconcile a Factile workspace"},
 		{command: "factile", description: "Show this workspace summary"},
@@ -118,9 +119,10 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "bundle inspect <directory>", description: "Inspect one physical bundle"},
 		}},
 		{title: "Cloud and authentication", items: []helpItem{
-			{command: "auth login [--server <url>] [--org <slug>]", description: "Sign in to Factile Cloud using Device Flow"},
+			{command: "auth login [--server <url>] [--org <slug>] [--no-browser]", description: "Sign in to Factile Cloud using Device Flow"},
 			{command: "auth status [--server <url>]", description: "Show current Factile Cloud login status"},
 			{command: "auth logout [--server <url>]", description: "Revoke session and remove stored credentials"},
+			{command: "catalog --org <slug>", description: "List visible projects, knowledge bases and defaults without a workspace"},
 			{command: "publish [bundle-dir] --to factile://<pub>/<bundle>", description: "Validate, package, and publish a bundle to Factile Cloud"},
 		}},
 		{title: "Agents and MCP", items: []helpItem{

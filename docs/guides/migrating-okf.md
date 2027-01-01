@@ -1,6 +1,9 @@
 ---
 type: Guide
 title: Migrate a Local Bundle to OKF 0.3
+generated:
+  at: "2027-01-01T21:44:52.403738409Z"
+  by: factile/v0.14.0
 ---
 
 # Migrate a Local Bundle to OKF 0.3
@@ -16,10 +19,11 @@ factile --okf-bundle ./docs validate /
 
 Fresh initialization writes the 0.3 declaration, title and description to the
 root `index.md`. The standalone selector reads a physical directory without
-requiring a workspace manifest or following its mounts. Existing workspace
-bundles keep their legacy interpretation until explicitly migrated. The
-standalone reader applies portable review and reference rules when inspecting
-older content. Both readers leave the original files untouched.
+requiring a workspace manifest or following its mounts. Earlier workspace bundles
+keep their existing read and link behavior until explicitly migrated.
+Workspace and standalone validation apply the same rules for indexes and
+logs at every version. You can [fix these files](troubleshooting.md#validation-failures-and-warnings)
+without migrating. Both readers leave the original files untouched.
 
 ## Preview and apply
 

@@ -32,7 +32,39 @@ Public user and contributor guidance lives in this README, `docs/`, command
 help, and self-contained implementation tests. Building, testing, installing,
 and using the CLI never requires a separate specification checkout.
 
-## Install
+## Get started with Codex
+
+Install Factile and set up Codex in your own terminal.
+
+```bash
+npm install -g factile && factile setup codex
+```
+
+Already installed? Run `factile setup codex`. If you're on a version before
+0.15.0, run `factile update` first to get `setup` and `catalog`. Rerun setup
+after upgrades to refresh the skill. For a source build, use the same binary
+on PATH for setup and Codex.
+
+Setup offers to sign you in to Factile Cloud for team discovery if needed.
+Approve in a browser on any device and keep the link and code private.
+Set `FACTILE_SERVER` first for a custom server. To skip Cloud entirely,
+use `factile setup codex --offline`.
+
+Open Codex in a project and say **“Onboard this project to Factile.”**
+In a checkout with `factile.project.toml`, say **“Get me started with this project.”**
+Review the suggested changes before approving any connection or edits.
+
+Setup verifies the user skill in `$HOME/.agents/skills/factile-onboard`.
+It leaves repositories, existing reader or curator skills and MCP settings
+alone. Preserve local edits before resolving any reported conflicts.
+
+**For an agent asked “Install Factile and onboard this project.”** Install
+the CLI if needed, run `factile setup codex --json` and read the returned
+`skill_path` in this session. Follow the skill for local inspection and
+authorized discovery. Leave login to the person in a private terminal.
+Preview and get approval before editing, connecting or uploading.
+
+## Install the CLI
 
 Factile is one Go binary named `factile`.
 
@@ -138,9 +170,9 @@ that reader mode rejects writer operations and that curator mode does not alter
 reader results. The server process runs with an empty executable search path,
 which proves the embedded app has no Node or npm runtime dependency.
 
-## Quickstart
+## Create or repair a local workspace
 
-Initialize Factile in a repository:
+When you want to write local workspace files, run these commands in the repository.
 
 ```bash
 factile init
@@ -309,6 +341,34 @@ fetching. If a refresh fails after a successful acquisition, readers keep using
 the last snapshot and report it as stale (authentication or permission failures
 fail closed). Without a usable snapshot, the read fails with
 `remote_source_unavailable` (or `auth_required` for private hosted sources).
+
+## Discover team knowledge from a terminal
+
+You can check for existing projects before setting up a workspace.
+Run `factile auth status --json` to confirm the server, signed-in human
+account and active memberships. If needed, sign in privately with
+`factile setup codex` or `factile auth login --no-browser`. Approve in
+any browser and keep the link and code private. Use the same CLI and
+configuration when starting Codex.
+
+Choose the organization from the request or the project's binding and
+check membership. When more than one is possible, confirm the choice
+before discovery. Replace `acme` with that slug.
+
+If your CLI lacks `catalog`, run `factile update` or check **Library** and
+**Projects** in Cloud. Workspace status alone cannot list the catalog.
+
+```bash
+factile catalog --org acme
+factile catalog --org acme --json
+```
+
+`catalog` uses your existing session. It lists visible projects, knowledge
+bases and defaults without connecting or reading documents. An organization
+slug selects the scope and grants no permissions. A default with a `group_id`
+is team-specific. Check the effective selection with `factile status` after
+connecting. Empty lists mean nothing is visible to this account. Access
+failures return a nonzero exit code.
 
 ## Connect a team project
 

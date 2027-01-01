@@ -86,8 +86,9 @@ type ActiveToken struct {
 
 // LoginOptions configures factile auth login.
 type LoginOptions struct {
-	Server string
-	Org    string
+	Server            string
+	Org               string
+	DeferOrganization bool // Setup has no project context to choose between memberships.
 }
 
 // LoginResult is the safe, secret-free output of factile auth login.
@@ -486,9 +487,12 @@ func (c *Client) Login(ctx context.Context, opts LoginOptions, onPrompt func(Dev
 	if err != nil {
 		return LoginResult{}, err
 	}
-	selectedOrg, err := selectOrganization(principal, opts.Org)
-	if err != nil {
-		return LoginResult{}, err
+	var selectedOrg OrganizationSummary
+	if !opts.DeferOrganization || opts.Org != "" || len(principal.Organizations) <= 1 {
+		selectedOrg, err = selectOrganization(principal, opts.Org)
+		if err != nil {
+			return LoginResult{}, err
+		}
 	}
 
 	expiresAt := time.Time{}

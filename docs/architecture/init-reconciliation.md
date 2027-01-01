@@ -5,6 +5,9 @@ description: Implemented human-first and repeatable contract for creating, repai
 tags: [factile, cli, init, workspace, reconciliation]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
+generated:
+  at: "2027-01-01T21:46:09.367733179Z"
+  by: factile/v0.14.0
 ---
 
 # Init Reconciliation Contract
@@ -235,6 +238,11 @@ matrix. Current user guidance lives in
 [Agents and Local MCP](../guides/agents-and-mcp.md), and the
 [command reference](../reference/commands.md).
 
-## OKF 0.2 indexes
+## Root index and log checks
 
-Root health checks retain the reserved index identity. Plain root indexes and root indexes declaring only `okf_version: "0.2"` are readable and preserved on reuse. New root indexes declare only that version; their title stays in Markdown. Index frontmatter outside a physical bundle root, or extra root index keys, produces `invalid_reserved_file`. Concepts still require a non-empty `type`.
+Init preserves an existing root index, including optional metadata and
+extension keys. New root indexes declare OKF 0.3 with a title and description.
+Local root validation checks the same reserved files as `factile validate /`
+without scanning mounted bundles. Invalid YAML, frontmatter in subdirectory
+indexes or logs, and invalid level-two log dates fail validation. Dates out of
+order produce a warning. Init leaves authored content untouched.

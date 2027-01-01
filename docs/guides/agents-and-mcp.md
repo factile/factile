@@ -6,17 +6,33 @@ tags: [factile, agents, codex, mcp, skills]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
 generated:
-  at: "2026-09-11T09:01:41.929396139Z"
-  by: factile/v0.6.0
+  at: "2027-01-01T22:31:26.150449735Z"
+  by: factile/v0.14.0
 ---
 
 # Agents and Local MCP
 
-Factile can install repository- or user-scoped Codex guidance and expose the
-same explicit local workspace and root-bundle tree through stdio MCP. Neither
-surface connects to a hosted Factile service.
+## Onboard with Codex
 
-Normal repository onboarding and repeat repair use:
+Follow [Getting Started](getting-started.md) to install the CLI. Versions
+before 0.15.0 lack `setup` and `catalog`, so run `factile update` first if
+you have an older release.
+
+Run `factile setup codex` to install and verify the user skill at
+`$HOME/.agents/skills/factile-onboard`. Rerun it after CLI upgrades.
+Preserve edited files and resolve symlink conflicts manually. Setup leaves
+reader and curator guidance, MCP configuration and the checkout alone.
+
+An agent asked to install and onboard can run `factile setup codex --json`
+after installing the CLI. JSON mode skips Cloud. Read the returned
+`skill_path` and follow it in the current session. Leave sign-in to the
+person in their own private terminal. Inspect the binding and authorized
+sources first. Preview and obtain approval before connecting, editing or
+uploading. Keep MCP read-only.
+
+## Workspace guidance and local MCP
+
+Use the following command for intentional local workspace setup and repair.
 
 ```bash
 factile init

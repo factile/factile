@@ -114,6 +114,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 		result, err := ws.Summary(ctx)
 		if err != nil {
 			code := writeError(stderr, global, err)
+			if !global.structuredOutput() && !global.Quiet && factile.ErrorCode(factile.NormalizeError(err)) == factile.ErrNoActiveWorkspace {
+				fmt.Fprintln(stderr, "For Codex onboarding, run factile setup codex. Agents can start with factile setup --help.")
+			}
 			traceCLI(rest, code, started)
 			return code
 		}
@@ -214,6 +217,10 @@ func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 		return runLink(ctx, ws, args, global, stdout)
 	case "open":
 		return runOpen(ctx, ws, args, global, stdout)
+	case "setup":
+		return runSetup(ctx, args, global, stdin, stdout, stderr)
+	case "catalog":
+		return runCatalog(ctx, args, global, stdout)
 	case "connect":
 		return runConnect(ctx, args, global, stdout, stderr)
 	case "propose":
@@ -526,7 +533,7 @@ before or after the command.`
 		if err := writeInitPlan(commandIO.stdout, plan); err != nil {
 			return 1, err
 		}
-		proceed, answered, err := promptInitConfirmation(bufio.NewReader(commandIO.stdin), commandIO.stdout, "Change the workspace root bundle?", false)
+		proceed, answered, err := promptConfirmation(bufio.NewReader(commandIO.stdin), commandIO.stdout, "Change the workspace root bundle?", false)
 		if err != nil {
 			return 1, err
 		}
@@ -622,7 +629,7 @@ func promptNewInit(commandIO initCommandIO, opts bootstrap.Options, plan bootstr
 	if err := writeInitPlan(commandIO.stdout, plan); err != nil {
 		return opts, plan, false, err
 	}
-	proceed, answered, err := promptInitConfirmation(reader, commandIO.stdout, "Initialize this workspace?", true)
+	proceed, answered, err := promptConfirmation(reader, commandIO.stdout, "Initialize this workspace?", true)
 	if err != nil {
 		return opts, plan, false, err
 	}
@@ -647,7 +654,7 @@ func promptInitLine(reader *bufio.Reader, stdout io.Writer, label, defaultValue 
 	return value, true, nil
 }
 
-func promptInitConfirmation(reader *bufio.Reader, stdout io.Writer, question string, defaultYes bool) (bool, bool, error) {
+func promptConfirmation(reader *bufio.Reader, stdout io.Writer, question string, defaultYes bool) (bool, bool, error) {
 	suffix := "[y/N]"
 	if defaultYes {
 		suffix = "[Y/n]"

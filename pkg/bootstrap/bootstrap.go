@@ -295,10 +295,8 @@ func verifyInit(ctx context.Context, plan InitPlan) HealthResult {
 	indexData, err := os.ReadFile(filepath.Join(plan.layout.rootBundleDir, "index.md"))
 	if err != nil {
 		documentError = fmt.Errorf("/index.md: %w", err)
-	} else if doc, err := okf.ParseConcept("index", indexData); err != nil {
+	} else if _, err := okf.ParseConcept("index", indexData); err != nil {
 		documentError = fmt.Errorf("/index.md: %w", err)
-	} else if diagnostic := okf.IndexDiagnostic(doc); diagnostic != nil && diagnostic.Code == "invalid_reserved_file" {
-		documentError = fmt.Errorf("/index.md: %s", diagnostic.Message)
 	} else if _, err := reader.List(ctx, "/", factile.ListOptions{}); err != nil {
 		documentError = fmt.Errorf("/: %w", err)
 	} else if _, err := reader.Read(ctx, "/overview", factile.ReadOptions{}); err != nil {

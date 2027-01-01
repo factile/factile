@@ -1,37 +1,36 @@
 # Factile CLI
 
-This package installs the `factile` command line tool from the Factile release
-binaries.
+Install Factile and set up Codex in your own terminal.
 
 ```bash
-npm install -g factile
-factile version
-factile update
+npm install -g factile && factile setup codex
 ```
 
-The `ft` command is also installed as a shorter alias.
+Already installed? Run `factile setup codex`. If you're on a version before
+0.15.0, run `factile update` first to get `setup` and `catalog`. Rerun setup
+after upgrades to refresh the skill.
 
-Installing this package only installs the CLI binary. Repository setup remains
-explicit:
+npm installs the native CLI and its `ft` alias. Only the explicit setup
+command installs the user skill.
 
-```bash
-factile init
-```
+Cloud sign-in is optional. Approve in any browser, including on another
+device. Keep the link and code private. Use `factile setup codex --offline`
+to skip Cloud.
 
-Normal repository onboarding and repair use one command. Init creates or
-reconciles the workspace and root-bundle manifests, starter knowledge, the
-ignore rule for local state, and detected repo-scoped agent guidance. It is safe
-to rerun after a Factile upgrade or interrupted setup. Use `skill install` only
-for advanced scope, mode, or profile reconfiguration.
+Open Codex in any project and say **“Onboard this project to Factile.”**
+In a checkout with `factile.project.toml`, say **“Get me started with this project.”**
 
-Inspect the resulting workspace:
+## For a running coding agent
 
-```bash
-factile status
-factile list /
-```
+When asked “Install Factile and onboard this project”, use `npm install -g factile`
+if needed, then `factile setup codex --json`. Read the returned `skill_path`
+(`$HOME/.agents/skills/factile-onboard/SKILL.md`) and follow it in this session.
+Leave login to the person in a private terminal. Inspect the checkout and
+authorized sources, preview changes and wait for explicit approval before
+connecting, uploading or changing the project.
 
-Initialization creates tracked workspace configuration at `factile.toml`, a
-tracked root-bundle manifest at `docs/factile.toml`, and an anchored
-`/.factile/` ignore rule for generated local state. It does not create the
-state directory until a command actually needs it.
+## Local workspaces
+
+Use `factile init` to explicitly create or repair a local workspace, starter
+knowledge and detected repository guidance. Inspect with `factile status`
+and `factile list /`.
