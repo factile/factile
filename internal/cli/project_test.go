@@ -209,6 +209,9 @@ func newProjectFixture(t *testing.T) *projectFixture {
 			if mode == "incomplete-receipt" {
 				response.Related = nil
 			}
+			if mode == "stale-evidence" {
+				response.Evidence = "previous evidence"
+			}
 			if source.Origin != "cloud" {
 				response.Status = "handoff"
 				response.Instructions = "Send feedback to " + source.Origin
@@ -723,9 +726,11 @@ func TestAutonomousProjectContributions(t *testing.T) {
 	if fixture.posts.Load() != 1 {
 		t.Fatal("unexpected submission")
 	}
-	fixture.mode.Store("incomplete-receipt")
 	req.Related[0].Path = ruleMount + "/rules"
-	if _, err := ws.Propose(t.Context(), rulePath, req); err == nil {
-		t.Fatal("accepted a receipt missing part of the group")
+	for _, mode := range []string{"incomplete-receipt", "stale-evidence"} {
+		fixture.mode.Store(mode)
+		if _, err := ws.Propose(t.Context(), rulePath, req); err == nil {
+			t.Fatalf("accepted %s", mode)
+		}
 	}
 }

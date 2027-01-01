@@ -136,6 +136,8 @@ func (c *Client) Propose(ctx context.Context, request ProposalRequest) (Proposal
 	}
 	if request.Kind != "" && (result.ProjectID != request.ProjectID || result.SourceURI != request.SourceURI ||
 		result.Origin != request.ExpectedOrigin || result.Kind != request.Kind || result.CanReview ||
+		result.Reason != request.Reason || result.Evidence != request.Evidence ||
+		result.Trigger != request.Trigger || result.Impact != request.Impact || result.Uncertainty != request.Uncertainty ||
 		result.Title != request.Title || result.Type != request.Type || result.ProposedMarkdown != request.ProposedMarkdown ||
 		!slices.Equal(result.Related, request.Related) ||
 		(result.Status == "pending") != (result.Origin == "cloud")) {
