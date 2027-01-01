@@ -399,6 +399,11 @@ func (w *LocalWorkspace) Propose(ctx context.Context, inputPath string, req remo
 				(title != "" && target.Exists) || (title == "" && req.Kind != "gap" && (target.Kind != TargetConcept || !target.Exists)) {
 				return NewError(ErrValidationFailed, "Choose distinct documents under one project link. Supply title and type only for new documents.")
 			}
+			for other := range seen {
+				if strings.HasPrefix(target.ConceptID, other+"/") || strings.HasPrefix(other, target.ConceptID+"/") {
+					return NewError(ErrValidationFailed, "A document cannot contain another proposed document.")
+				}
+			}
 			seen[target.ConceptID] = true
 			return nil
 		}

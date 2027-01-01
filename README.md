@@ -390,12 +390,18 @@ finding in `reason` so repeated reports can be recognized. Keep private
 material out of evidence and handoffs. Check `factile propose --help` for
 the full set of triggers. A pending submission needs independent human review.
 Git and external handoffs do not send messages or open pull requests.
+
+The CLI submits proposals. Use Cloud for discussion, revisions and decisions.
+A maintainer who edits a draft can reject it, but someone else must approve it.
+For direct API integrations, request `GET /api/v1/catalog/proposals?inbox=2`
+to include grouped proposals, revisions and investigations. The default
+inbox serves older clients that can only display single-document corrections.
 An unchanged or duplicate result adds no new item.
 
 During follow-up, pass the previously observed **document** revision to
 `factile review list <path> --since-rev <concept.revision> --json`. It checks
-freshness and reports direct source or link dependencies when that document
-changed. Inspect those documents before reporting a problem. For a narrower
+freshness and reports direct source or link dependencies within the same
+mount when that document changed. Inspect those documents before reporting a problem. For a narrower
 freshness check use `factile review list <path>`. Both commands are read-only.
 
 ## Factile Cloud Authentication, Remote Mounts, and Publishing

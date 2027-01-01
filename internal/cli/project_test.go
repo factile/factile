@@ -717,7 +717,7 @@ func TestAutonomousProjectContributions(t *testing.T) {
 		}
 	}
 	fixture.mode.Store("")
-	for _, path := range []string{rulePath, gitPath, "/local"} {
+	for _, path := range []string{rulePath, rulePath + "/nested", gitPath, "/local"} {
 		req.Related[0].Path = path
 		if _, err := ws.Propose(t.Context(), rulePath, req); err == nil {
 			t.Fatalf("allowed related %s", path)

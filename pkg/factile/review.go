@@ -7,6 +7,7 @@ import (
 
 	"github.com/factile/factile/pkg/okf"
 	"github.com/factile/factile/pkg/version"
+	"github.com/factile/factile/pkg/vfs"
 )
 
 func evaluationTime(value string) (string, error) {
@@ -161,6 +162,10 @@ func reviewExclusion(state okf.ReviewState, opts SearchOptions) string {
 func (w *LocalWorkspace) ReviewImpact(ctx context.Context, path, previous string) (ReviewListResult, error) {
 	if !strings.HasPrefix(previous, "sha256:") || len(previous) != 71 || strings.Trim(previous[7:], "0123456789abcdef") != "" {
 		return ReviewListResult{}, NewError(ErrRevisionRequired, "Use the previous concept.revision from factile read.")
+	}
+	path, err := vfs.NormalizePath(path)
+	if err != nil {
+		return ReviewListResult{}, NormalizeError(err)
 	}
 	op, err := w.forProject(ctx, path)
 	if err != nil {

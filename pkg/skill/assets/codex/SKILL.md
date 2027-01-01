@@ -38,7 +38,7 @@ future decision or prevent rediscovery? Prefer improving one existing source.
 Skip routine logs, obvious changes, temporary workarounds, duplicates and
 speculation. No change is a normal outcome. For changed evidence, use
 `factile review list <document> --since-rev <prior-concept.revision> --json`
-to identify direct dependents. Look into relevant results only.
+to identify direct dependents within that mount. Look into relevant results only.
 
 In an authorized connected project check `factile status --json`. Only when
 `project.project.agent_proposals_enabled` is true and local instructions allow,
