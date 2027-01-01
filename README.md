@@ -517,7 +517,7 @@ reader/curator mismatch between the skill, `AGENTS.md`, and MCP configuration.
 
 The first profile seed lives under `profiles/software/` as data: a profile
 manifest, Markdown templates, and JSON recipes. Recipes are guidance data in
-v0.12.0; there is no recipe runner or `factile recipe` command.
+v0.13.0; there is no recipe runner or `factile recipe` command.
 
 ## Local Trace
 
@@ -534,7 +534,7 @@ ledger.
 
 ## Known Limitations
 
-Factile v0.12.0 is intentionally local-first:
+Factile v0.13.0 is intentionally local-first:
 
 - Local and Git workspaces remain 100% usable offline without an account.
   Hosted `factile://` authentication, read-only remote mounts, and bundle
