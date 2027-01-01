@@ -2,8 +2,8 @@
 name: factile
 description: Find and use repository knowledge through Factile. Use for architecture, design, and implementation decisions that need project context, and to create or edit Factile/OKF documents. Skip mechanical code edits that need no knowledge context.
 metadata:
-  version: "v0.12.0"
-  factile-content-sha256: "929a71aa17f236315b74b74611b2c0e2db690ac36a8fd6fb6063b9bac190635a"
+  version: "v0.14.0"
+  factile-content-sha256: "4718553be02837281477cdcf15d50628ff48600a8b9e0a4575f2381d3a203426"
 ---
 
 # Factile local knowledge workflow
@@ -24,6 +24,40 @@ Use `--json` for agent results and virtual paths such as `/guides/setup`, withou
 - Apply relevant knowledge with current project facts and cite the paths used.
 - For current 0.3 evidence, use `search --status stable` or `context --current-only`
   to follow visible successors. A direct read still opens the original path.
+
+## Contribute during engineering work
+
+Before meaningful work, read the relevant decisions, constraints and evidence.
+Keep the observed source, channel and revisions. Compare what you learn with
+implementation, tests and the intended behavior. Version differences, broken
+code and outdated guidance are all possible. Investigate before correcting.
+
+At completion, consider explicit requests, agreed decisions, discoveries,
+implementation changes and incident lessons. Would this materially change a
+future decision or prevent rediscovery? Prefer improving one existing source.
+Skip routine logs, obvious changes, temporary workarounds, duplicates and
+speculation. No change is a normal outcome. For changed evidence, use
+`factile review list <document> --since-rev <prior-concept.revision> --json`
+to identify direct dependents within that mount. Look into relevant results only.
+
+In an authorized connected project check `factile status --json`. Only when
+`project.project.agent_proposals_enabled` is true and local instructions allow,
+submit worthwhile findings without prompting via `factile propose --input - --json`
+(see `factile propose --help`). Use the observed project ID, source URI, owner,
+link, channel and source revision. Group related changes under one link.
+Include rationale, verifiable evidence, impact, uncertainties and the trigger.
+Keep necessary evidence in the proposed text for future readers too. Exclude
+secrets, transcripts, customer data and evidence outside the audience's access.
+Report missing answers as gaps, competing evidence as contradictions and
+possible drift as review requests. These cannot publish text.
+
+Keep MCP read-only. Never change access, broaden selection, edit a snapshot,
+refresh a stale fence blindly or approve your work. For Git, verify the owning
+repository, branch, bundle directory and imported commit before preparing a
+patch there. Follow its authorized review workflow. A handoff alone opens no
+pull request. Respect publisher handoffs and external communication
+permissions. Report a pending proposal or handoff in a sentence,
+without claiming acceptance. On conflict preserve the draft and compare again.
 
 ## Edit when requested
 

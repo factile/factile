@@ -1,6 +1,6 @@
 ## Engineering reader
 
-Start the agent in this repository root with a trusted Factile v0.12.0
+Start the agent in this repository root with the latest stable Factile CLI
 first on its PATH. The standard read-only MCP entry and doctor use
 `factile` from that PATH. Check `factile version` and run
 `factile skill doctor codex --json`. For a prepared workspace use its
@@ -184,6 +184,10 @@ Mode: reader. Do not mutate Factile manifests, views, mount descriptors, or OKF 
 Profile: `software`. Use installed profile recipes and templates as extension data; do not assume recipe commands or profile-specific engine APIs.
 
 Skip Factile for mechanical code edits that need no knowledge context.
+
+For meaningful engineering work, consult relevant evidence before starting,
+challenge discrepancies and assess knowledge impact at completion. Follow the
+skill's authorized proposal workflow when project policy permits it.
 
 If Factile is unavailable, continue with normal repository inspection.
 <!-- factile:codex:end -->

@@ -17,9 +17,7 @@ contract; CLI text and command ergonomics may still evolve before v1.0.
 
 Root Layout v2 is the current contract in this checkout. Legacy layouts receive
 an explicit migration diagnostic; Factile does not silently reinterpret them.
-The tagged v0.6.0 release already includes Root Layout v2, but predates the
-human-first repeatable init reconciler documented here. Build the current source
-to use that newer init behavior until a later release is available.
+The current release includes the repeatable `factile init` setup described below.
 
 Factile reads one workspace's root bundle and explicitly mounted bundles,
 materializes read-only Git repositories and hosted `factile://` sources into a
@@ -77,10 +75,11 @@ GitHub Release archives are published with `checksums.txt` for Linux, macOS,
 and Windows. Download the archive for your platform, unpack it, and put
 `factile` on your `PATH`.
 
-The installer script supports Linux and macOS. Pin the release tag you want:
+The Linux and macOS installer selects the latest release by default.
+Set `FACTILE_VERSION` to select a specific release tag.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/factile/factile/v0.6.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/factile/factile/v0.14.0/install.sh | bash
 ```
 
 From a checkout, build directly:
