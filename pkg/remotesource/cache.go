@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -33,6 +34,7 @@ type Cache struct {
 	WorkspaceDir string
 	StateDir     string
 	base         string
+	projectScope string
 	client       *Client
 	now          func() time.Time
 }
@@ -61,6 +63,7 @@ type State struct {
 	ResolvedRevision  string `json:"resolved_revision,omitempty"`
 	SelectedDir       string `json:"selected_dir,omitempty"`
 	ContentHash       string `json:"content_hash,omitempty"`
+	ProjectInventory  string `json:"project_inventory,omitempty"`
 	ETag              string `json:"etag,omitempty"`
 	Visibility        string `json:"visibility,omitempty"`
 	Title             string `json:"title,omitempty"`
@@ -143,6 +146,18 @@ func openCache(workspace vfs.WorkspaceContext, client *Client, initialize bool) 
 	}, nil
 }
 
+// ResolveProject always verifies access online, even for an already cached pin.
+// Project snapshots never share cache keys with descriptors or other servers.
+func (c *Cache) ResolveProject(ctx context.Context, ref vfs.ProjectReference, intent Intent) (Resolution, error) {
+	if c.client == nil || c.client.projectToken == nil || !ref.Valid() || intent.Revision == "" {
+		return Resolution{}, &Error{Code: ErrValidationFailed, Message: "Project reads require an authenticated session and an exact revision."}
+	}
+	scoped := *c
+	scoped.projectScope = c.client.ServerURL + "\x00" + ref.Name + "\x00" + ref.ID + "\x00"
+	result, _, err := scoped.sync(ctx, intent, true)
+	return result, err
+}
+
 func (c *Cache) entryPaths(mountPath, source string) (Entry, error) {
 	normalized, err := vfs.ValidateMountPath(mountPath)
 	if err != nil {
@@ -152,7 +167,7 @@ func (c *Cache) entryPaths(mountPath, source string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	digest := sha256.Sum256([]byte(normalized + "\x00" + uri.Raw))
+	digest := sha256.Sum256([]byte(c.projectScope + normalized + "\x00" + uri.Raw))
 	key := hex.EncodeToString(digest[:])
 	dir := filepath.Join(c.base, key)
 	if err := validateManagedPath(c.base, dir); err != nil {
@@ -341,6 +356,12 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 		return c.handleSyncFailure(entry, state, hasState, selected, cachedPath, cachedStatus, force, now, resolveErr)
 	}
 
+	if c.projectScope != "" && (resolved.Source.SourceURI != uri.Raw ||
+		resolved.Resolved.Revision != selected.revision ||
+		(meta.SourceRevision != "" && meta.SourceRevision != selected.revision) ||
+		(state.ResolvedRevision == selected.revision && state.ContentHash != "" && state.ContentHash != resolved.Resolved.ContentHash)) {
+		return Resolution{}, RefreshResult{}, &Error{Code: ErrRevisionNotAvailable, Message: "Server did not confirm the selected project source revision."}
+	}
 	targetRevision := strings.TrimSpace(resolved.Resolved.Revision)
 	if targetRevision == "" {
 		targetRevision = meta.SourceRevision
@@ -371,17 +392,31 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 		previousRevision = state.ResolvedRevision
 	}
 
-	materializedNow := false
-	if err := requireSafeDirectory(revPath); errors.Is(err, os.ErrNotExist) {
+	dirErr := requireSafeDirectory(revPath)
+	if dirErr != nil && !errors.Is(dirErr, os.ErrNotExist) {
+		return Resolution{}, RefreshResult{}, dirErr
+	}
+	// Older project snapshots predate listing validation. Rebuild them and
+	// any cache missing files, even when the immutable revision is unchanged.
+	inventory := ""
+	materializedNow := dirErr != nil
+	if c.projectScope != "" && !materializedNow {
+		inventory, err = projectInventory(revPath)
+		materializedNow = err != nil || state.ResolvedRevision != targetRevision || inventory != state.ProjectInventory
+	}
+	if materializedNow {
 		if err := c.materializeRevision(ctx, entry, resolved, targetRevision, revPath); err != nil {
 			if resolved.Source.Visibility != "" {
 				state.Visibility = resolved.Source.Visibility
 			}
 			return c.handleSyncFailure(entry, state, hasState, selected, cachedPath, cachedStatus, force, now, err)
 		}
-		materializedNow = true
-	} else if err != nil {
-		return Resolution{}, RefreshResult{}, err
+		if c.projectScope != "" {
+			inventory, err = projectInventory(revPath)
+			if err != nil {
+				return Resolution{}, RefreshResult{}, err
+			}
+		}
 	}
 
 	ttlSeconds := resolved.Cache.TTLSeconds
@@ -409,6 +444,7 @@ func (c *Cache) syncLocked(ctx context.Context, entry Entry, uri SourceURI, sele
 		ResolvedRevision:  targetRevision,
 		SelectedDir:       revDirName,
 		ContentHash:       resolved.Resolved.ContentHash,
+		ProjectInventory:  inventory,
 		ETag:              etag,
 		Visibility:        resolved.Source.Visibility,
 		Title:             resolved.Source.Title,
@@ -552,6 +588,39 @@ func (c *Cache) handleSyncFailure(
 	return Resolution{}, RefreshResult{}, remErr
 }
 
+// projectInventory verifies the complete local projection before reuse.
+// The name and length delimit each file in the digest.
+func projectInventory(root string) (string, error) {
+	h := sha256.New()
+	err := filepath.WalkDir(root, func(filename string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return &Error{Code: ErrValidationFailed, Message: "Unexpected entry in project snapshot."}
+		}
+		f, err := os.Open(filename)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		fmt.Fprintf(h, "%q %d\n", filename[len(root):], info.Size())
+		n, err := io.Copy(h, f)
+		if err != nil {
+			return err
+		}
+		if n != info.Size() {
+			return &Error{Code: ErrValidationFailed, Message: "Project snapshot changed during verification."}
+		}
+		return nil
+	})
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), err
+}
+
 func (c *Cache) materializeRevision(
 	ctx context.Context,
 	entry Entry,
@@ -576,13 +645,13 @@ func (c *Cache) materializeRevision(
 	queue := []string{"/"}
 	visitedDirs := map[string]bool{"/": true}
 	docPaths := []string{}
-	seenDocs := map[string]bool{}
+	docRevisions := map[string]string{}
 
 	for len(queue) > 0 {
 		dir := queue[0]
 		queue = queue[1:]
 
-		listResp, _, err := c.client.List(ctx, ListRequest{
+		listResp, meta, err := c.client.List(ctx, ListRequest{
 			SourceURI: entry.Source,
 			Path:      dir,
 			Revision:  revision,
@@ -590,8 +659,20 @@ func (c *Cache) materializeRevision(
 		if err != nil {
 			return err
 		}
+		if c.projectScope != "" {
+			if meta.SourceRevision != revision {
+				return &Error{Code: ErrRevisionNotAvailable, Message: "Project listing does not confirm the requested source revision."}
+			}
+			if listResp.Path != dir || listResp.Folders == nil || listResp.Documents == nil ||
+				len(listResp.Cards) != 0 || (dir != "/" && len(listResp.Folders)+len(listResp.Documents) == 0) {
+				return &Error{Code: ErrRemoteSourceUnavailable, Message: "Incomplete or mismatched project directory listing."}
+			}
+		}
 		for _, folder := range listResp.Folders {
 			normFolder, normErr := vfs.NormalizePath(folder.Path)
+			if c.projectScope != "" && (normErr != nil || normFolder != folder.Path || path.Dir(normFolder) != dir || visitedDirs[normFolder]) {
+				return &Error{Code: ErrRemoteSourceUnavailable, Message: "Invalid or repeated project folder in directory listing."}
+			}
 			if normErr != nil || normFolder == "/" {
 				continue
 			}
@@ -609,18 +690,22 @@ func (c *Cache) materializeRevision(
 		}
 		for _, doc := range listResp.Documents {
 			normDoc, normErr := vfs.NormalizePath(doc.Path)
+			_, seen := docRevisions[normDoc]
+			if c.projectScope != "" && (normErr != nil || normDoc != doc.Path || path.Dir(normDoc) != dir || visitedDirs[normDoc] || seen) {
+				return &Error{Code: ErrRemoteSourceUnavailable, Message: "Invalid or repeated project document in directory listing."}
+			}
 			if normErr != nil || normDoc == "/" {
 				continue
 			}
-			if !seenDocs[normDoc] {
-				if len(seenDocs) >= maxMaterializedDoc {
+			if !seen {
+				if len(docRevisions) >= maxMaterializedDoc {
 					return &Error{
 						Code:    ErrRemoteSourceUnavailable,
 						Message: "Remote source exceeded maximum document limit during materialization.",
 						Details: map[string]any{"source_uri": entry.Source},
 					}
 				}
-				seenDocs[normDoc] = true
+				docRevisions[normDoc] = doc.Revision
 				docPaths = append(docPaths, normDoc)
 			}
 		}
@@ -629,7 +714,7 @@ func (c *Cache) materializeRevision(
 	sort.Strings(docPaths)
 	wroteIndex := false
 	for _, docPath := range docPaths {
-		readResp, _, err := c.client.Read(ctx, ReadRequest{
+		readResp, meta, err := c.client.Read(ctx, ReadRequest{
 			SourceURI: entry.Source,
 			Path:      docPath,
 			Revision:  revision,
@@ -638,8 +723,13 @@ func (c *Cache) materializeRevision(
 			return err
 		}
 		conceptID := strings.TrimPrefix(docPath, "/")
+		if c.projectScope != "" && (meta.SourceRevision != revision || readResp.Concept.Path != docPath ||
+			readResp.Concept.ConceptID != conceptID || readResp.Concept.Revision == "" ||
+			(docRevisions[docPath] != "" && readResp.Concept.Revision != docRevisions[docPath])) {
+			return &Error{Code: ErrRevisionNotAvailable, Message: "Project document does not match the requested path and source revision."}
+		}
 		relFile, err := okf.RelFromConceptID(conceptID)
-		if err != nil {
+		if err != nil || (c.projectScope != "" && relFile != conceptID+".md") {
 			return &Error{
 				Code:    ErrRemoteSourceUnavailable,
 				Message: fmt.Sprintf("Remote source returned unsafe concept path: %s", docPath),
@@ -671,14 +761,29 @@ func (c *Cache) materializeRevision(
 		}
 	}
 
+	// The entry update lock is held. Only retire an incomplete snapshot
+	// after its replacement has passed every list and read check.
+	var previous string
+	if c.projectScope != "" && snapshotDirExists(destDir) {
+		previous = stageDir + ".old"
+		if err := os.Rename(destDir, previous); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(stageDir, destDir); err != nil {
-		if snapshotDirExists(destDir) {
+		if previous != "" {
+			_ = os.Rename(previous, destDir)
+		}
+		if c.projectScope == "" && snapshotDirExists(destDir) {
 			// Another process materialized the exact same immutable revision concurrently.
 			return nil
 		}
 		return err
 	}
 	cleanup = false
+	if previous != "" {
+		_ = os.RemoveAll(previous)
+	}
 	return nil
 }
 

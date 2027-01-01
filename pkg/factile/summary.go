@@ -16,6 +16,10 @@ func (w *LocalWorkspace) Summary(ctx context.Context) (SummaryResult, error) {
 	if err != nil {
 		return SummaryResult{}, err
 	}
+	w, err = w.forProject(ctx, "/")
+	if err != nil {
+		return SummaryResult{}, err
+	}
 	result := SummaryResult{
 		Workspace: WorkspaceSummary{
 			WorkspaceDir:  workspace.WorkspaceDir,
@@ -39,6 +43,18 @@ func (w *LocalWorkspace) Summary(ctx context.Context) (SummaryResult, error) {
 		health = append(health, HealthSummary{Status: "warning", Message: "Source listing failed: " + err.Error()})
 	} else {
 		result.Sources = sources.Mounts
+		result.Project = sources.Project
+		if w.checked != nil {
+			for _, issue := range w.checked.detail.Issues {
+				health = append(health, HealthSummary{Status: "warning", Message: issue.Message})
+			}
+			if root, ok := mountByPath(w.checked.mounts, "/"); ok {
+				result.Workspace.LocalCheckout = root.LocalCheckout
+				if root.LocalCheckout != nil && root.LocalCheckout.Dirty != nil && *root.LocalCheckout.Dirty {
+					health = append(health, HealthSummary{Status: "warning", Message: "Local root bundle contains unpublished checkout changes."})
+				}
+			}
+		}
 		for index := range result.Sources {
 			source := &result.Sources[index]
 			if source.Kind != vfs.SourceKindLocal || source.Revision == "" {
@@ -73,8 +89,11 @@ func localCheckoutStatus(ctx context.Context, source vfs.Mount) vfs.LocalCheckou
 		return vfs.LocalCheckoutStatus{Reason: "Git checkout revision unavailable"}
 	}
 	revision := strings.TrimSpace(string(head))
-	matches := strings.EqualFold(revision, source.Revision)
-	result := vfs.LocalCheckoutStatus{ObservedRevision: revision, PinMatches: &matches}
+	result := vfs.LocalCheckoutStatus{ObservedRevision: revision}
+	if source.Revision != "" {
+		matches := strings.EqualFold(revision, source.Revision)
+		result.PinMatches = &matches
+	}
 	status, err := git.Run(ctx, source.SourcePath, "--no-optional-locks", "status", "--porcelain=v1", "-z",
 		"--untracked-files=all", "--", ".")
 	if err != nil {

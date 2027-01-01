@@ -7,6 +7,7 @@ import (
 	graphpkg "github.com/factile/factile/pkg/graph"
 	"github.com/factile/factile/pkg/okf"
 	"github.com/factile/factile/pkg/patch"
+	"github.com/factile/factile/pkg/remotesource"
 	"github.com/factile/factile/pkg/vfs"
 )
 
@@ -29,15 +30,16 @@ type ValidationIssue struct {
 }
 
 type ConceptSummary struct {
-	ReviewState *okf.ReviewState `json:"review_state,omitempty"`
-	Path        string           `json:"path"`
-	ConceptID   string           `json:"concept_id"`
-	Type        string           `json:"type"`
-	Title       string           `json:"title,omitempty"`
-	Description string           `json:"description,omitempty"`
-	Tags        []string         `json:"tags,omitempty"`
-	Resource    string           `json:"resource,omitempty"`
-	Revision    string           `json:"revision,omitempty"`
+	Origin      map[string]string `json:"origin,omitempty"`
+	ReviewState *okf.ReviewState  `json:"review_state,omitempty"`
+	Path        string            `json:"path"`
+	ConceptID   string            `json:"concept_id"`
+	Type        string            `json:"type"`
+	Title       string            `json:"title,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Tags        []string          `json:"tags,omitempty"`
+	Resource    string            `json:"resource,omitempty"`
+	Revision    string            `json:"revision,omitempty"`
 }
 
 type Concept struct {
@@ -136,23 +138,25 @@ type DirectoryResult struct {
 }
 
 type SearchResults struct {
-	Selection *ReviewSelection `json:"selection,omitempty"`
-	Path      string           `json:"path"`
-	Query     string           `json:"query"`
-	Results   []SearchResult   `json:"results"`
+	ProjectIssues []remotesource.ProjectIssue `json:"project_issues,omitempty"`
+	Selection     *ReviewSelection            `json:"selection,omitempty"`
+	Path          string                      `json:"path"`
+	Query         string                      `json:"query"`
+	Results       []SearchResult              `json:"results"`
 }
 
 type ContextPack struct {
-	EvaluatedAt string           `json:"evaluated_at"`
-	View        string           `json:"view,omitempty"`
-	Budget      ContextBudget    `json:"budget"`
-	Path        string           `json:"path"`
-	Query       string           `json:"query"`
-	Concepts    []Concept        `json:"concepts"`
-	Summaries   []ConceptSummary `json:"summaries,omitempty"`
-	Mode        string           `json:"mode,omitempty"`
-	Passages    []ContextPassage `json:"passages,omitempty"`
-	Omitted     []OmittedItem    `json:"omitted,omitempty"`
+	ProjectIssues []remotesource.ProjectIssue `json:"project_issues,omitempty"`
+	EvaluatedAt   string                      `json:"evaluated_at"`
+	View          string                      `json:"view,omitempty"`
+	Budget        ContextBudget               `json:"budget"`
+	Path          string                      `json:"path"`
+	Query         string                      `json:"query"`
+	Concepts      []Concept                   `json:"concepts"`
+	Summaries     []ConceptSummary            `json:"summaries,omitempty"`
+	Mode          string                      `json:"mode,omitempty"`
+	Passages      []ContextPassage            `json:"passages,omitempty"`
+	Omitted       []OmittedItem               `json:"omitted,omitempty"`
 }
 
 type ContextPassage struct {
@@ -231,7 +235,8 @@ type UnmountResult struct {
 }
 
 type MountListResult struct {
-	Mounts []Mount `json:"mounts"`
+	Project *remotesource.ProjectDetail `json:"project,omitempty"`
+	Mounts  []Mount                     `json:"mounts"`
 }
 
 type SourceStatus = vfs.SourceStatus
@@ -245,19 +250,21 @@ type RefreshResult struct {
 }
 
 type SummaryResult struct {
-	Workspace    WorkspaceSummary `json:"workspace"`
-	Knowledge    []CardSummary    `json:"knowledge"`
-	Views        []View           `json:"views"`
-	Sources      []Mount          `json:"sources"`
-	Health       []HealthSummary  `json:"health"`
-	NextCommands []string         `json:"next_commands"`
+	Project      *remotesource.ProjectDetail `json:"project,omitempty"`
+	Workspace    WorkspaceSummary            `json:"workspace"`
+	Knowledge    []CardSummary               `json:"knowledge"`
+	Views        []View                      `json:"views"`
+	Sources      []Mount                     `json:"sources"`
+	Health       []HealthSummary             `json:"health"`
+	NextCommands []string                    `json:"next_commands"`
 }
 
 type WorkspaceSummary struct {
-	WorkspaceDir  string `json:"workspace_dir"`
-	RootBundleDir string `json:"root_bundle_dir"`
-	StateDir      string `json:"state_dir"`
-	Version       string `json:"version"`
+	LocalCheckout *vfs.LocalCheckoutStatus `json:"local_checkout,omitempty"`
+	WorkspaceDir  string                   `json:"workspace_dir"`
+	RootBundleDir string                   `json:"root_bundle_dir"`
+	StateDir      string                   `json:"state_dir"`
+	Version       string                   `json:"version"`
 }
 
 type HealthSummary struct {

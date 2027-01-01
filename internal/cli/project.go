@@ -1,0 +1,253 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	clirender "github.com/factile/factile/internal/cli/render"
+	"github.com/factile/factile/pkg/bootstrap"
+	"github.com/factile/factile/pkg/cloudauth"
+	"github.com/factile/factile/pkg/factile"
+	"github.com/factile/factile/pkg/remotesource"
+	"github.com/factile/factile/pkg/skill"
+	"github.com/factile/factile/pkg/vfs"
+)
+
+const connectUsage = `factile connect [organization/project] [--no-browser] [--json]
+
+Connect the current directory or --workspace directory. A new workspace gets a
+local docs bundle and read-only Codex integration. Existing setup is preserved.
+Track factile.project.toml with the workspace. Run factile connect after cloning.
+Only the project name and stable ID travel with the checkout.
+
+Uses your Factile session or FACTILE_SERVER and FACTILE_TOKEN. Interactive
+sessions can sign in. Use --no-browser to request a device code in a terminal
+without a browser. Project reads check access online and follow the current
+selection. Run factile status to inspect revisions, pins and missing sources.
+In an ongoing MCP session, factile_refresh acknowledges a changed project
+revision. Re-read any affected evidence before continuing.`
+
+const proposeUsage = `factile propose <document-path> --link <bundle-link-id> --rev <source-revision> --channel <name|@revision> --reason <text> --evidence <text> --body <file|-> [--json]
+
+Submit the proposed Markdown body for review or get Git or publisher handoff
+instructions. Run factile read <path> --json and use all three observed values.
+  --link     concept.origin.bundle_link_id
+  --rev      concept.origin.revision
+  --channel  concept.origin.channel (use @revision for a direct revision link)
+Re-read the document if the revision or destination changes.
+The proposal leaves the local snapshot and the authoritative document unchanged.`
+
+func runConnect(ctx context.Context, args []string, global globals, stdout, stderr io.Writer) (int, error) {
+	if hasHelp(args) {
+		return showUsage(stdout, connectUsage)
+	}
+	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	noBrowser := flags.Bool("no-browser", false, "")
+	ordered, err := reorderFlags(args[1:], map[string]bool{"--no-browser": false})
+	if err != nil {
+		return 2, factile.NewError(factile.ErrInvalidPath, err.Error())
+	}
+	if err := flags.Parse(ordered); err != nil || flags.NArg() > 1 {
+		return usage(global, stdout, connectUsage)
+	}
+	name := flags.Arg(0)
+	if flags.NArg() == 1 && !vfs.ValidProjectName(name) {
+		return 2, factile.NewError(factile.ErrInvalidPath, "Expected organization/project.")
+	}
+	dir := global.Workspace
+	if dir == "" {
+		dir = "."
+		// Only reconnect searches ancestors. A first connection must never
+		// accidentally initialize or change an enclosing workspace.
+		if _, statErr := os.Lstat(vfs.ProjectFilename); name == "" && os.IsNotExist(statErr) {
+			if ws, err := vfs.ResolveWorkspace(vfs.ResolveWorkspaceOptions{}); err == nil {
+				dir = ws.WorkspaceDir
+			}
+		}
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return 0, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return 0, err
+	}
+	ref, err := vfs.LoadProject(dir)
+	if err != nil {
+		return 0, err
+	}
+	if ref == nil {
+		if name == "" {
+			return 0, factile.NewError(factile.ErrInvalidWorkspace, "No factile.project.toml found. Run factile connect organization/project first.")
+		}
+		ref = &vfs.ProjectReference{Name: name}
+	} else if name != "" && ref.Name != name {
+		return 0, factile.NewError(factile.ErrInvalidWorkspace, "Workspace is already connected to a different project. Check factile.project.toml.")
+	}
+	auth, err := newCloudAuthClient()
+	if err != nil {
+		return 0, err
+	}
+	remote := &remotesource.Client{Auth: auth}
+	session, detail, err := remote.Project(ctx, *ref)
+	if factile.ErrorCode(factile.NormalizeError(err)) == factile.ErrAuthRequired && strings.TrimSpace(os.Getenv("FACTILE_TOKEN")) == "" && !global.Quiet && (*noBrowser || clirender.IsTerminal(stderr)) {
+		org, _, _ := strings.Cut(ref.Name, "/")
+		if _, err = auth.Login(ctx, cloudauth.LoginOptions{Org: org}, loginPrompt(global, stdout, stderr, *noBrowser)); err != nil {
+			return 0, err
+		}
+		session, detail, err = remote.Project(ctx, *ref)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := factile.CheckProjectCoverage(detail); err != nil {
+		return 0, err
+	}
+	// Do not reconcile an existing workspace or rewrite custom agent setup.
+	var reader *skill.RepoInstallPlan
+	if canInstallReader(dir) {
+		plan, err := skill.PrepareRepoInstallAt(dir, skill.InstallOptions{Mode: skill.ModeReader, Scope: "repo"})
+		if err != nil {
+			return 0, err
+		}
+		reader = &plan
+	}
+	ws := factile.NewWorkspace(factile.WorkspaceOptions{Workspace: dir})
+	var result remotesource.ProjectDetail
+	if _, statErr := os.Lstat(vfs.ManifestPath(dir)); os.IsNotExist(statErr) {
+		result, err = connectNewWorkspace(ctx, dir, session, detail)
+	} else if statErr != nil {
+		return 0, statErr
+	} else {
+		result, err = ws.Connect(ctx, session, detail)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if reader != nil {
+		if _, err := skill.ApplyRepoInstall(*reader); err != nil {
+			return 0, err
+		}
+	}
+	_ = ws.Remember()
+	intent := skill.InspectRepoInstall(dir)
+	agent := "unconfigured"
+	if intent.MCPCurrent {
+		agent = intent.Mode
+	}
+	if global.structuredOutput() {
+		return writeResult(stdout, global, struct {
+			remotesource.ProjectDetail
+			Agent string `json:"agent"`
+		}{result, agent})
+	}
+	if !global.Quiet {
+		fmt.Fprintf(stdout, "Connected %s (%s)\n", ref.Name, result.Project.ID)
+		for _, src := range result.Sources {
+			fmt.Fprintf(stdout, "  %s  %s  %s  %s  %s  %s\n", src.MountPath, src.SourceURI, src.Origin, src.Policy, src.Channel(), src.Revision)
+		}
+		for _, issue := range result.Issues {
+			fmt.Fprintf(stdout, "Warning: %s\n", issue.Message)
+		}
+		if agent == "unconfigured" {
+			fmt.Fprintln(stdout, "Preserved existing setup. Start a reader with factile mcp serve --stdio --read-only from this checkout.")
+		}
+	}
+	return 0, nil
+}
+
+func connectNewWorkspace(ctx context.Context, dir string, client *remotesource.Client, detail remotesource.ProjectDetail) (remotesource.ProjectDetail, error) {
+	var empty remotesource.ProjectDetail
+	plan, err := bootstrap.Prepare(bootstrap.Options{Workspace: dir, Agent: bootstrap.AgentNone})
+	if err != nil {
+		return empty, err
+	}
+	temp, err := os.MkdirTemp(dir, ".factile-connect-*")
+	if err != nil {
+		return empty, err
+	}
+	defer os.RemoveAll(temp)
+	target := vfs.WorkspaceContext{WorkspaceDir: dir, RootBundleDir: filepath.Join(dir, plan.RootBundlePath), StateDir: filepath.Join(dir, vfs.StateDirname)}
+	stage := vfs.WorkspaceContext{WorkspaceDir: temp, StateDir: filepath.Join(temp, vfs.StateDirname)}
+	result, err := factile.StageProject(ctx, target, stage, client, detail)
+	if err != nil {
+		return empty, err
+	}
+	if _, err := bootstrap.Apply(ctx, plan); err != nil {
+		return empty, err
+	}
+	// Reuse the warm cache only when it cannot replace existing state.
+	// A subsequent read can always rebuild it from the authorized project.
+	if _, err := os.Lstat(target.StateDir); os.IsNotExist(err) {
+		_ = os.Rename(stage.StateDir, target.StateDir)
+	}
+	if err := vfs.BindProject(target, detail.Reference()); err != nil {
+		return empty, err
+	}
+	return result, nil
+}
+
+func canInstallReader(dir string) bool {
+	// In a combined workspace a generated AGENTS.md would become a root
+	// knowledge document and could break OKF searches and validation.
+	if manifest, err := vfs.LoadManifest(dir); err == nil && manifest.Bundle != nil {
+		return false
+	}
+	for _, file := range []string{"AGENTS.md", ".codex/config.toml", ".agents/skills/factile"} {
+		if _, err := os.Lstat(filepath.Join(dir, file)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+func runPropose(ctx context.Context, ws *factile.LocalWorkspace, args []string, global globals, stdin io.Reader, stdout io.Writer) (int, error) {
+	if hasHelp(args) {
+		return showUsage(stdout, proposeUsage)
+	}
+	flags := flag.NewFlagSet("propose", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var request remotesource.ProposalRequest
+	flags.StringVar(&request.BundleLinkID, "link", "", "")
+	flags.StringVar(&request.ExpectedRevision, "rev", "", "")
+	flags.StringVar(&request.ExpectedChannel, "channel", "", "")
+	flags.StringVar(&request.Reason, "reason", "", "")
+	flags.StringVar(&request.Evidence, "evidence", "", "")
+	body := flags.String("body", "", "")
+	ordered, err := reorderFlags(args[1:], map[string]bool{"--link": true, "--rev": true, "--channel": true, "--reason": true, "--evidence": true, "--body": true})
+	if err != nil {
+		return 2, factile.NewError(factile.ErrInvalidPath, err.Error())
+	}
+	if err := flags.Parse(ordered); err != nil || flags.NArg() != 1 || *body == "" {
+		return usage(global, stdout, proposeUsage)
+	}
+	if err := factile.CheckProposalTarget(request); err != nil {
+		return 0, err
+	}
+	data, err := readContent(*body, stdin)
+	if err != nil {
+		return 0, err
+	}
+	request.ProposedMarkdown = string(data)
+	result, err := ws.Propose(ctx, flags.Arg(0), request)
+	if err != nil {
+		return 0, err
+	}
+	if global.structuredOutput() {
+		return writeResult(stdout, global, result)
+	}
+	if !global.Quiet {
+		fmt.Fprintf(stdout, "Proposal %s for %s (%s, link %s, %s at %s) is %s.\n", result.ID, flags.Arg(0), result.Origin, result.BundleLinkID, result.ExpectedChannel, result.ExpectedRevision, result.Status)
+		if result.Instructions != "" {
+			fmt.Fprintln(stdout, result.Instructions)
+		}
+	}
+	return 0, nil
+}

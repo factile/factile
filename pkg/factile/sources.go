@@ -197,6 +197,31 @@ func contextOrigin(mount vfs.Mount) map[string]string {
 	if mount.SourceStatus != nil && mount.SourceStatus.SelectedRevision != "" {
 		origin["revision"] = mount.SourceStatus.SelectedRevision
 	}
+	if mount.ProjectName != "" {
+		origin["project"] = mount.ProjectName
+		if src := mount.ProjectSource; src != nil {
+			origin["managed_in"] = src.Origin
+			origin["channel"] = src.Channel()
+			if src.GitCommit != "" {
+				origin["git_commit"] = src.GitCommit
+			}
+			origin["policy"] = src.Policy
+			origin["relation"] = src.Relation
+			origin["bundle_link_id"] = src.BundleLinkID
+			origin["knowledge_base_id"] = src.KnowledgeBaseID
+			origin["state"] = "approved_snapshot"
+		} else if mount.Kind == vfs.SourceKindLocal {
+			origin["state"] = "local_checkout"
+			if checkout := mount.LocalCheckout; checkout != nil {
+				if checkout.ObservedRevision != "" {
+					origin["checkout_revision"] = checkout.ObservedRevision
+				}
+				if checkout.Dirty != nil && *checkout.Dirty {
+					origin["state"] = "unpublished_changes"
+				}
+			}
+		}
+	}
 	return origin
 }
 

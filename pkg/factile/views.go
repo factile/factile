@@ -129,6 +129,9 @@ func (w *LocalWorkspace) scopeForView(ctx context.Context, inputPath string, vie
 		return w.scope(ctx, inputPath)
 	}
 	normalized, selectedPaths, err := w.selectedViewPaths(inputPath, viewID)
+	if err == nil {
+		w, err = w.forProject(ctx, normalized)
+	}
 	if err != nil {
 		return scopedSet{}, err
 	}
@@ -141,6 +144,7 @@ func (w *LocalWorkspace) scopeForView(ctx context.Context, inputPath string, vie
 			return scopedSet{}, err
 		}
 		scoped.Mounts = part.Mounts
+		scoped.ProjectIssues = part.ProjectIssues
 		for _, item := range part.Concepts {
 			if seen[item.Concept.Path] {
 				continue

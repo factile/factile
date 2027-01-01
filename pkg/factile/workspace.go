@@ -38,6 +38,9 @@ type WorkspaceOptions struct {
 }
 
 type LocalWorkspace struct {
+	projectPin      *vfs.ProjectSource
+	session         *projectSession
+	checked         *checkedProject
 	referenceMounts []vfs.Mount
 	opts            WorkspaceOptions
 	resolveOnce     sync.Once
@@ -84,6 +87,10 @@ func (w *LocalWorkspace) List(ctx context.Context, inputPath string, opts ListOp
 		inputPath = "/"
 	}
 	normalized, err := vfs.NormalizePath(inputPath)
+	if err != nil {
+		return ListResult{}, err
+	}
+	w, err = w.forProject(ctx, normalized)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -307,7 +314,7 @@ func (w *LocalWorkspace) Search(ctx context.Context, inputPath string, query str
 			Snippet: item.Snippet,
 		})
 	}
-	return SearchResults{Path: scope.Path, Query: query, Results: results, Selection: selection}, nil
+	return SearchResults{ProjectIssues: scope.ProjectIssues, Path: scope.Path, Query: query, Results: results, Selection: selection}, nil
 }
 
 func scoreScope(query string, concepts []scopedConcept) []searchpkg.Scored {
@@ -352,6 +359,7 @@ func (w *LocalWorkspace) Context(ctx context.Context, inputPath string, query st
 	}
 	if opts.Passages {
 		pack, err := passageContext(scope.Path, query, at, opts, scope.Concepts, scored)
+		pack.ProjectIssues = scope.ProjectIssues
 		pack.Omitted = append(omitted, pack.Omitted...)
 		return pack, err
 	}
@@ -443,7 +451,7 @@ func (w *LocalWorkspace) Context(ctx context.Context, inputPath string, query st
 		concepts = append(concepts, concept)
 		summaries = append(summaries, item.Summary)
 	}
-	return ContextPack{Path: scope.Path, Query: query, Concepts: concepts, Summaries: summaries, Omitted: omitted, View: opts.View, EvaluatedAt: at, Budget: ContextBudget{MaxTokens: opts.MaxTokens, UsedTokens: opts.MaxTokens - remaining, Estimator: "utf8_json_bytes/4"}}, nil
+	return ContextPack{ProjectIssues: scope.ProjectIssues, Path: scope.Path, Query: query, Concepts: concepts, Summaries: summaries, Omitted: omitted, View: opts.View, EvaluatedAt: at, Budget: ContextBudget{MaxTokens: opts.MaxTokens, UsedTokens: opts.MaxTokens - remaining, Estimator: "utf8_json_bytes/4"}}, nil
 }
 
 func passageContext(path, query, at string, opts ContextOptions, concepts []scopedConcept, scored []searchpkg.Scored) (ContextPack, error) {
@@ -630,7 +638,7 @@ func (w *LocalWorkspace) ValidateRootBundle(ctx context.Context) (ValidationResu
 	if metadataBlocking {
 		return ValidationResult{Path: "/", Valid: false, Issues: metadataIssues}, nil
 	}
-	mounts, err := w.mounts()
+	mounts, err := w.localMounts()
 	if err != nil {
 		return ValidationResult{}, NormalizeError(err)
 	}
@@ -738,6 +746,9 @@ func (w *LocalWorkspace) validateRootMetadata() ([]ValidationIssue, bool, error)
 
 func (w *LocalWorkspace) validateViewScope(ctx context.Context, inputPath string, viewID string) (ValidationResult, error) {
 	normalized, selectedPaths, err := w.selectedViewPaths(inputPath, viewID)
+	if err == nil {
+		w, err = w.forProject(ctx, normalized)
+	}
 	if err != nil {
 		return ValidationResult{}, err
 	}
@@ -1082,6 +1093,17 @@ func (w *LocalWorkspace) Mount(ctx context.Context, source string, mountPath str
 	if err != nil {
 		return MountResult{}, NormalizeError(err)
 	}
+	op, err := w.forProject(ctx, "")
+	if err != nil {
+		return MountResult{}, err
+	}
+	if op.checked != nil {
+		for _, m := range op.checked.mounts {
+			if m.ProjectSource != nil && (mountIntersectsScope(m.MountPath, normalized) || m.Source == source) {
+				return MountResult{}, errorf(ErrAmbiguousTarget, "Mount conflicts with project source %s.", m.MountPath)
+			}
+		}
+	}
 	root := context.RootBundleDir
 	descriptorPath, err := vfs.MountDescriptorPath(root, normalized)
 	if err != nil {
@@ -1176,6 +1198,10 @@ func (w *LocalWorkspace) Unmount(ctx context.Context, mountPath string, opts Unm
 }
 
 func (w *LocalWorkspace) ListMounts(ctx context.Context) (MountListResult, error) {
+	w, err := w.forProject(ctx, "/")
+	if err != nil {
+		return MountListResult{}, err
+	}
 	mounts, err := w.mounts()
 	if err != nil {
 		return MountListResult{}, NormalizeError(err)
@@ -1192,7 +1218,7 @@ func (w *LocalWorkspace) ListMounts(ctx context.Context) (MountListResult, error
 				mount.Source = status.Source
 			}
 			mount.SourceStatus = &status
-		} else if mount.Kind == vfs.SourceKindFactile {
+		} else if mount.Kind == vfs.SourceKindFactile && mount.ProjectSource == nil {
 			status, statusErr := w.remoteSourceStatus(mount)
 			if statusErr != nil {
 				status = invalidRemoteStatus(mount)
@@ -1201,7 +1227,11 @@ func (w *LocalWorkspace) ListMounts(ctx context.Context) (MountListResult, error
 		}
 		out = append(out, mount)
 	}
-	return MountListResult{Mounts: out}, nil
+	result := MountListResult{Mounts: out}
+	if w.checked != nil {
+		result.Project = &w.checked.detail
+	}
+	return result, nil
 }
 
 func (w *LocalWorkspace) Refresh(ctx context.Context, mountPath string) (RefreshResult, error) {
@@ -1212,6 +1242,10 @@ func (w *LocalWorkspace) Refresh(ctx context.Context, mountPath string) (Refresh
 	if err != nil {
 		return RefreshResult{}, NormalizeError(err)
 	}
+	w, err = w.projectOperation(ctx, normalized, true)
+	if err != nil {
+		return RefreshResult{}, err
+	}
 	mounts, err := w.mounts()
 	if err != nil {
 		return RefreshResult{}, NormalizeError(err)
@@ -1219,6 +1253,13 @@ func (w *LocalWorkspace) Refresh(ctx context.Context, mountPath string) (Refresh
 	mount, ok := mountByPath(mounts, normalized)
 	if !ok {
 		return RefreshResult{}, NewError(ErrMountNotFound, "Mount not found: "+normalized)
+	}
+	if mount.ProjectSource != nil {
+		outcome := "unchanged"
+		if mount.ProjectUpdated {
+			outcome = "updated"
+		}
+		return RefreshResult{MountPath: mount.MountPath, Status: *mount.SourceStatus, Outcome: outcome}, nil
 	}
 	if mount.Kind == vfs.SourceKindFactile {
 		workspace, err := w.resolvedWorkspace()
@@ -1338,11 +1379,12 @@ type scopedConcept struct {
 }
 
 type scopedSet struct {
-	Path      string
-	Paths     []string
-	Concepts  []scopedConcept
-	Summaries []ConceptSummary
-	Mounts    []vfs.Mount
+	ProjectIssues []remotesource.ProjectIssue
+	Path          string
+	Paths         []string
+	Concepts      []scopedConcept
+	Summaries     []ConceptSummary
+	Mounts        []vfs.Mount
 }
 
 func (w *LocalWorkspace) scope(ctx context.Context, inputPath string) (scopedSet, error) {
@@ -1353,11 +1395,18 @@ func (w *LocalWorkspace) scope(ctx context.Context, inputPath string) (scopedSet
 	if err != nil {
 		return scopedSet{}, NormalizeError(err)
 	}
+	w, err = w.forProject(ctx, normalized)
+	if err != nil {
+		return scopedSet{}, err
+	}
 	mounts, err := w.mountsForScope(ctx, normalized)
 	if err != nil {
 		return scopedSet{}, NormalizeError(err)
 	}
 	scoped := scopedSet{Path: normalized, Mounts: mounts}
+	if w.checked != nil {
+		scoped.ProjectIssues = w.checked.detail.Issues
+	}
 	target, err := vfs.Resolve(mounts, normalized)
 	if err != nil {
 		selected := mountsForVirtualPath(mounts, normalized)
@@ -1464,7 +1513,11 @@ func (w *LocalWorkspace) readConcept(mount vfs.Mount, conceptID string) (Concept
 	if mount.Portable && !okf.IsReservedFile(conceptID+".md") && !typedConcept(doc) {
 		return Concept{}, errorf(ErrConceptNotFound, "Concept not found: %s", cleanVirtualJoin(mount.MountPath, conceptID))
 	}
-	return conceptFromDoc(mount, doc, data), nil
+	concept := conceptFromDoc(mount, doc, data)
+	if mount.ProjectName != "" {
+		concept.Origin = concept.origin
+	}
+	return concept, nil
 }
 
 func (w *LocalWorkspace) summaryForID(store storage.Local, mount vfs.Mount, conceptID string) (ConceptSummary, error) {
@@ -1621,6 +1674,7 @@ func titleFromPath(p string) string {
 
 func summaryFromConcept(concept Concept) ConceptSummary {
 	return ConceptSummary{
+		Origin:      concept.Origin,
 		Path:        concept.Path,
 		ConceptID:   concept.ConceptID,
 		Type:        okf.StringField(concept.Frontmatter, "type"),
@@ -1935,10 +1989,14 @@ func loadRegistryForMutation(registryPath string) ([]vfs.Mount, error) {
 
 func ensureRootMountTargetAvailable(root string, mountPath string) error {
 	rel := strings.TrimPrefix(mountPath, "/")
-	file := filepath.Join(root, filepath.FromSlash(rel)+".md")
 	dir := filepath.Join(root, filepath.FromSlash(rel))
-	if fileExists(file) || dirExistsLocal(dir) {
+	if dirExistsLocal(dir) {
 		return errorf(ErrAmbiguousTarget, "Path is both root path and mount: %s", mountPath)
+	}
+	for p := mountPath; p != "/"; p = path.Dir(p) {
+		if fileExists(filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(p, "/"))+".md")) {
+			return errorf(ErrAmbiguousTarget, "Local concept %s conflicts with mount %s.", p, mountPath)
+		}
 	}
 	return nil
 }
@@ -2020,6 +2078,11 @@ func (w *LocalWorkspace) resolveForConceptWrite(inputPath string) ([]vfs.Mount, 
 	normalized, err := vfs.NormalizePath(inputPath)
 	if err != nil {
 		return nil, vfs.Target{}, NormalizeError(err)
+	}
+	for _, m := range mounts {
+		if m.ProjectSource != nil && strings.HasPrefix(m.MountPath, normalized+"/") {
+			return nil, vfs.Target{}, errorf(ErrAmbiguousTarget, "A concept here would hide project mount %s.", m.MountPath)
+		}
 	}
 	target, err := vfs.Resolve(mounts, normalized)
 	if err == nil && target.Kind == TargetConcept {
@@ -2177,7 +2240,7 @@ func (w *LocalWorkspace) mountAndRelativePath(mounts []vfs.Mount, normalized str
 	return *selected, rel, nil
 }
 
-func (w *LocalWorkspace) mounts() ([]vfs.Mount, error) {
+func (w *LocalWorkspace) localMounts() ([]vfs.Mount, error) {
 	if w.referenceMounts != nil {
 		return append([]vfs.Mount(nil), w.referenceMounts...), nil
 	}

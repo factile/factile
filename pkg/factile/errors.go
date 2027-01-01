@@ -30,6 +30,8 @@ const (
 	ErrPathIsNotBundle         = "path_is_not_bundle"
 	ErrRevisionRequired        = "revision_required"
 	ErrRevisionMismatch        = "revision_mismatch"
+	ErrChannelMismatch         = "channel_mismatch"
+	ErrBundleLinkMismatch      = "bundle_link_mismatch"
 	ErrSourceReadOnly          = "source_read_only"
 	ErrValidationFailed        = "validation_failed"
 	ErrLockTimeout             = "lock_timeout"

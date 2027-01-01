@@ -30,7 +30,8 @@ func TestAuthHelpDoesNotRequireWorkspace(t *testing.T) {
 	}
 }
 
-func TestCLIAuthLoginStatusLogoutNoSecretLeakage(t *testing.T) {
+func cliLoginFixture(t *testing.T) (*httptest.Server, string, string) {
+	t.Helper()
 	const secretAccess = "cli-secret-access-token-xyz"
 	const secretRefresh = "cli-secret-refresh-token-xyz"
 
@@ -91,8 +92,15 @@ func TestCLIAuthLoginStatusLogoutNoSecretLeakage(t *testing.T) {
 			},
 		})
 	})
+	mux.HandleFunc("/api/v1/catalog/projects/forecast", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secretAccess || r.Header.Get("Factile-Organization-Id") != "org-1" {
+			w.WriteHeader(403)
+			return
+		}
+		w.Write([]byte(`{"organization_slug":"acme","project":{"project_id":"project_1","slug":"forecast"},"complete":true,"issues":[],"sources":[]}`))
+	})
 	srv = httptest.NewServer(mux)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	cfgDir := t.TempDir()
 	origFactory := newCloudAuthClient
@@ -108,6 +116,29 @@ func TestCLIAuthLoginStatusLogoutNoSecretLeakage(t *testing.T) {
 	t.Setenv("FACTILE_TOKEN", "")
 	t.Setenv("FACTILE_NO_BROWSER", "1")
 
+	return srv, secretAccess, secretRefresh
+}
+
+func TestConnectDeviceLoginAndReuse(t *testing.T) {
+	srv, access, refresh := cliLoginFixture(t)
+	dir := t.TempDir()
+	t.Setenv("FACTILE_CONFIG_DIR", t.TempDir())
+	t.Setenv("FACTILE_SERVER", srv.URL)
+	var stdout, stderr bytes.Buffer
+	code := Run(t.Context(), []string{"connect", "acme/forecast", "--no-browser", "--workspace", dir, "--json"}, nil, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stderr.String(), "WXYZ-1234") || !json.Valid(stdout.Bytes()) {
+		t.Fatalf("login exit=%d %s %s", code, stdout.String(), stderr.String())
+	}
+	for _, secret := range []string{access, refresh} {
+		if strings.Contains(stdout.String()+stderr.String(), secret) {
+			t.Fatal("credential leaked in connect output")
+		}
+	}
+	runCLIJSON[map[string]any](t, "--workspace", dir, "connect", "--json")
+}
+
+func TestCLIAuthLoginStatusLogoutNoSecretLeakage(t *testing.T) {
+	srv, secretAccess, secretRefresh := cliLoginFixture(t)
 	// Login with --json: verification prompt goes to stderr, clean JSON goes to stdout, zero secrets anywhere.
 	var loginOut, loginErr bytes.Buffer
 	if code := Run(context.Background(), []string{"auth", "login", "--server", srv.URL, "--org", "acme", "--no-browser", "--json"}, nil, &loginOut, &loginErr); code != 0 {

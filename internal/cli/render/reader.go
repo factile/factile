@@ -84,6 +84,16 @@ func (r *Renderer) RenderRead(w io.Writer, result factile.ConceptResult) error {
 	}
 	metadata := cloneMetadata(concept.Frontmatter)
 	metadata["revision"] = concept.Revision
+	if origin := concept.Origin; origin != nil {
+		metadata["project"] = origin["project"]
+		metadata["source_state"] = origin["state"]
+		metadata["source_revision"] = origin["revision"]
+		metadata["source_channel"] = origin["channel"]
+		metadata["bundle_link_id"] = origin["bundle_link_id"]
+		metadata["checkout_revision"] = origin["checkout_revision"]
+		metadata["managed_in"] = origin["managed_in"]
+		metadata["update_policy"] = origin["policy"]
+	}
 	if rendered := r.RenderMetadata(metadata); rendered != "" {
 		if _, err := fmt.Fprintln(w); err != nil {
 			return err

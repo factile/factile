@@ -16,6 +16,11 @@ func (r *Renderer) RenderSearch(w io.Writer, result factile.SearchResults) error
 	if _, err := fmt.Fprintln(w, "Query: "+result.Query); err != nil {
 		return err
 	}
+	for _, issue := range result.ProjectIssues {
+		if _, err := fmt.Fprintln(w, "Warning: "+issue.Message); err != nil {
+			return err
+		}
+	}
 	if result.Selection != nil {
 		if _, err := fmt.Fprintf(w, "Selection evaluated at %s; %d matching documents excluded by review filters. Direct reads remain available.\n", result.Selection.EvaluatedAt, len(result.Selection.Excluded)); err != nil {
 			return err
@@ -35,6 +40,9 @@ func (r *Renderer) RenderSearch(w io.Writer, result factile.SearchResults) error
 			return err
 		}
 		line := fmt.Sprintf("%d. %.2f %s", i+1, item.Score, item.Concept.Path)
+		if origin := item.Concept.Origin; origin != nil {
+			line += "  " + strings.TrimSpace(origin["state"]+" "+origin["revision"])
+		}
 		if item.Concept.Title != "" {
 			line += "  " + item.Concept.Title
 		}
@@ -58,6 +66,9 @@ func (r *Renderer) RenderContext(w io.Writer, result factile.ContextPack) error 
 		return err
 	}
 	selection := map[string]any{"path": result.Path, "query": result.Query, "view": result.View, "evaluated_at": result.EvaluatedAt, "budget": result.Budget, "omitted": result.Omitted}
+	if len(result.ProjectIssues) > 0 {
+		selection["project_issues"] = result.ProjectIssues
+	}
 	if result.Mode != "" {
 		selection["mode"] = result.Mode
 	}

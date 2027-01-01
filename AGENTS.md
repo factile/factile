@@ -1,3 +1,14 @@
+## Engineering reader
+
+Start the agent in this repository root with a trusted Factile v0.12.0
+first on its PATH. The standard read-only MCP entry and doctor use
+`factile` from that PATH. Check `factile version` and run
+`factile skill doctor codex --json`. For a prepared workspace use its
+launcher and `./.factile/bin/factile` for shell commands. A standalone
+checkout needs no local binary under `.factile`. Start with
+`factile read /overview --json` after preparing any required mounts.
+This workspace is self-contained. Keep optional private sources outside it.
+
 # Documentation rules
 
 All files under `docs` must follow Open Knowledge Format v0.2.
@@ -169,6 +180,8 @@ Factile document edits, use the installed
 duplicate that guidance here.
 
 Mode: reader. Do not mutate Factile manifests, views, mount descriptors, or OKF documents unless the user explicitly asks to curate knowledge; the configured MCP server must remain read-only.
+
+Profile: `software`. Use installed profile recipes and templates as extension data; do not assume recipe commands or profile-specific engine APIs.
 
 Skip Factile for mechanical code edits that need no knowledge context.
 

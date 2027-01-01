@@ -20,8 +20,9 @@ const maxRemoteBodyBytes = 16 << 20
 
 // Client implements the Remote Source REST Contract v1 against a Factile server.
 type Client struct {
-	Auth      *cloudauth.Client
-	ServerURL string
+	Auth         *cloudauth.Client
+	ServerURL    string
+	projectToken *cloudauth.ActiveToken
 }
 
 // NewDefaultClient creates a remote source client backed by the default cloudauth client.
@@ -292,7 +293,15 @@ func (c *Client) List(ctx context.Context, req ListRequest) (ListResponse, Respo
 		query.Set("brief", "true")
 	}
 	var out ListResponse
+	// Full project listings omit cards. Distinguish omission from an explicit
+	// null, which is invalid for an array field.
+	if c.projectToken != nil && !req.Brief {
+		out.Cards = []map[string]any{}
+	}
 	meta, err := c.doJSON(ctx, http.MethodGet, "/api/v1/reader/list", query, nil, req.SourceURI, &out)
+	if err == nil && c.projectToken != nil && !req.Brief && out.Cards == nil {
+		return ListResponse{}, meta, &Error{Code: ErrRemoteSourceUnavailable, Message: "Invalid cards in project directory listing."}
+	}
 	return out, meta, err
 }
 
@@ -340,9 +349,26 @@ func (c *Client) Read(ctx context.Context, req ReadRequest) (ReadResponse, Respo
 		query.Set("include_review", "true")
 	}
 	setIfNotEmpty(query, "evaluated_at", req.EvaluatedAt)
-	var out ReadResponse
+	// An empty Markdown body is valid. An omitted or null body must never
+	// become an approved empty document.
+	var out struct {
+		Concept struct {
+			ConceptPayload
+			Markdown *string `json:"markdown"`
+		} `json:"concept"`
+	}
 	meta, err := c.doJSON(ctx, http.MethodGet, "/api/v1/reader/read", query, nil, req.SourceURI, &out)
-	return out, meta, err
+	if err != nil {
+		return ReadResponse{}, meta, err
+	}
+	if c.projectToken != nil && (out.Concept.Markdown == nil || out.Concept.Frontmatter == nil) {
+		return ReadResponse{}, meta, &Error{Code: ErrRemoteSourceUnavailable, Message: "Incomplete project document."}
+	}
+	concept := out.Concept.ConceptPayload
+	if out.Concept.Markdown != nil {
+		concept.Markdown = *out.Concept.Markdown
+	}
+	return ReadResponse{Concept: concept}, meta, nil
 }
 
 func (c *Client) Search(ctx context.Context, req SearchRequest) (map[string]any, ResponseMeta, error) {
@@ -429,9 +455,15 @@ func (c *Client) doJSON(
 	if err != nil {
 		return ResponseMeta{}, err
 	}
-	tok, hasToken, err := c.Auth.OptionalToken(ctx, server)
-	if err != nil {
-		return ResponseMeta{}, mapAuthError(err)
+	var tok cloudauth.ActiveToken
+	hasToken := c.projectToken != nil
+	if hasToken {
+		tok = *c.projectToken
+	} else {
+		tok, hasToken, err = c.Auth.OptionalToken(ctx, server)
+		if err != nil {
+			return ResponseMeta{}, mapAuthError(err)
+		}
 	}
 
 	var encodedBody []byte
@@ -504,9 +536,13 @@ func (c *Client) doJSON(
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && hasToken && tok.Source == "stored" {
-			refreshed, refreshErr := c.Auth.ForceRefresh(ctx, server)
+			refreshed, refreshErr := c.Auth.ForceRefreshFor(ctx, server, c.projectToken)
 			if refreshErr != nil {
 				return meta, mapAuthError(refreshErr)
+			}
+			if c.projectToken != nil {
+				refreshed.OrganizationID = tok.OrganizationID
+				*c.projectToken = refreshed
 			}
 			tok = refreshed
 			continue
@@ -518,7 +554,7 @@ func (c *Client) doJSON(
 
 		dec := json.NewDecoder(bytes.NewReader(rawBody))
 		dec.UseNumber()
-		if err := dec.Decode(out); err != nil {
+		if err := dec.Decode(out); err != nil || (c.projectToken != nil && dec.Decode(new(any)) != io.EOF) {
 			return meta, &Error{
 				Code:    ErrRemoteSourceUnavailable,
 				Message: "Malformed JSON response from remote source.",

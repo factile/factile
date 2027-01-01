@@ -99,21 +99,7 @@ func runAuthLogin(ctx context.Context, args []string, global globals, stdout io.
 	result, err := client.Login(ctx, cloudauth.LoginOptions{
 		Server: *server,
 		Org:    *org,
-	}, func(auth cloudauth.DeviceAuthorization) {
-		targetURL := auth.VerificationURIComplete
-		if targetURL == "" {
-			targetURL = auth.VerificationURI
-		}
-		if !global.Quiet {
-			_, _ = fmt.Fprintf(stderr, "Open this URL in your browser to sign in to Factile:\n  %s\n", targetURL)
-			_, _ = fmt.Fprintf(stderr, "Device code: %s\n", auth.UserCode)
-			_, _ = fmt.Fprintln(stderr, "Waiting for approval...")
-		}
-		disableBrowser := *noBrowser || strings.TrimSpace(os.Getenv("FACTILE_NO_BROWSER")) != "" || !clirender.IsTerminal(stdout)
-		if !disableBrowser {
-			_ = openAuthBrowser(targetURL)
-		}
-	})
+	}, loginPrompt(global, stdout, stderr, *noBrowser))
 	if err != nil {
 		return 0, err
 	}
@@ -270,4 +256,22 @@ func runAuthLogout(ctx context.Context, args []string, global globals, stdout io
 	}
 	_, err = fmt.Fprintln(stdout, result.Message)
 	return 0, err
+}
+
+func loginPrompt(global globals, stdout, stderr io.Writer, noBrowser bool) func(cloudauth.DeviceAuthorization) {
+	return func(auth cloudauth.DeviceAuthorization) {
+		targetURL := auth.VerificationURIComplete
+		if targetURL == "" {
+			targetURL = auth.VerificationURI
+		}
+		if !global.Quiet {
+			_, _ = fmt.Fprintf(stderr, "Open this URL in your browser to sign in to Factile:\n  %s\n", targetURL)
+			_, _ = fmt.Fprintf(stderr, "Device code: %s\n", auth.UserCode)
+			_, _ = fmt.Fprintln(stderr, "Waiting for approval...")
+		}
+		disableBrowser := noBrowser || strings.TrimSpace(os.Getenv("FACTILE_NO_BROWSER")) != "" || !clirender.IsTerminal(stdout)
+		if !disableBrowser {
+			_ = openAuthBrowser(targetURL)
+		}
+	}
 }

@@ -22,6 +22,7 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 		return err
 	}
 	if err := r.renderHelpSection(w, "Start here", []helpItem{
+		{command: "factile connect [organization/project]", description: "Connect or refresh a Cloud project and its read-only knowledge"},
 		{command: "factile init", description: "Set up or reconcile a Factile workspace"},
 		{command: "factile", description: "Show this workspace summary"},
 		{command: "factile status", description: "Show this workspace summary"},
@@ -103,6 +104,7 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "mkdir <path> [--title <title>] [--log] [--overview] [--bundle]", description: "Create a directory scaffold"},
 			{command: "create <document-path> --type <type> --title <title> --body <file|->", description: "Create a document"},
 			{command: "adopt <document-path>... --type <type> [--apply]", description: "Add frontmatter to existing Markdown"},
+			{command: "propose <document-path> --link <bundle-link-id> --rev <source-revision> --channel <name|@revision> --reason <text> --evidence <text> --body <file|->", description: "Submit a Cloud proposal or get Git or publisher handoff instructions"},
 			{command: "write <document-path> --rev <rev> --body <file|->", description: "Replace the whole body; preserve frontmatter"},
 			{command: "patch <document-path> --rev <rev> [options]", description: "Exact text, metadata, sections, or ordered edits via --input -"},
 			{command: "rename <old-path> <new-path> --rev <rev>", description: "Move one document"},

@@ -32,7 +32,33 @@ func (e *Error) Error() string {
 	return e.Message
 }
 
+// ProjectSource identifies the approved read-only snapshot behind a virtual mount.
+type ProjectSource struct {
+	GitCommit       string `json:"git_commit,omitempty"`
+	Ref             string `json:"ref,omitempty"`
+	KnowledgeBaseID string `json:"knowledge_base_id"`
+	BundleLinkID    string `json:"bundle_link_id"`
+	SourceURI       string `json:"source_uri"`
+	Revision        string `json:"revision"`
+	MountPath       string `json:"mount_path"`
+	Origin          string `json:"origin"`
+	Policy          string `json:"policy"`
+	Relation        string `json:"relation"`
+	Required        bool   `json:"required"`
+}
+
+// Channel identifies the publication destination independently of the pinned snapshot.
+func (s ProjectSource) Channel() string {
+	if s.Ref == "" {
+		return "@revision"
+	}
+	return s.Ref
+}
+
 type Mount struct {
+	ProjectUpdated bool                 `json:"-"`
+	ProjectSource  *ProjectSource       `json:"project_source,omitempty"`
+	ProjectName    string               `json:"project,omitempty"`
 	MountPath      string               `json:"mount_path"`
 	Source         string               `json:"source"`
 	Kind           string               `json:"kind"`

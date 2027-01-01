@@ -1,10 +1,16 @@
 # Public release exclusions
 AGENTS.md
 TASKS.md
-.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/factile/
+/.agents/skills/factile/*
+!/.agents/skills/factile/SKILL.md
 .beads/
 .beads.gate.lock
-.codex/
+/.codex/*
+!/.codex/config.toml
 .codebase-memory/
 /.factile/
 .idea/

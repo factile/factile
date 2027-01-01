@@ -23,6 +23,11 @@ func (r *Renderer) RenderSummary(w io.Writer, result factile.SummaryResult) erro
 	}); err != nil {
 		return err
 	}
+	if result.Project != nil {
+		if _, err := fmt.Fprintln(w, "  Project: "+result.Project.Reference().Name); err != nil {
+			return err
+		}
+	}
 	if err := r.renderSummaryKnowledge(w, result.Knowledge); err != nil {
 		return err
 	}
@@ -122,6 +127,9 @@ func (r *Renderer) renderSummarySources(w io.Writer, sources []factile.Mount) er
 			line += " writable"
 		} else {
 			line += " read-only"
+		}
+		if src := source.ProjectSource; src != nil {
+			line += " " + src.Origin + " " + src.Policy + " " + src.Channel()
 		}
 		line += renderSourceStatus(source.SourceStatus)
 		if _, err := fmt.Fprintln(w, line); err != nil {

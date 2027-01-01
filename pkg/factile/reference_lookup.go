@@ -73,8 +73,8 @@ func matchesBundle(ref Reference, m vfs.Mount) bool {
 	return ref.Bundle == b.Name || (m.Kind == vfs.SourceKindFactile && ref.Cloud != "" && m.Source == "factile://"+ref.Cloud && ref.Bundle == path.Base(ref.Cloud))
 }
 
-func (w *LocalWorkspace) referenceMatches(ref Reference) ([]bundleMatch, error) {
-	mounts, err := w.mounts()
+func (w *LocalWorkspace) referenceMatches(ctx context.Context, ref Reference) ([]bundleMatch, error) {
+	mounts, err := w.mountsAt(ctx, "/")
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -88,7 +88,7 @@ func (w *LocalWorkspace) referenceMatches(ref Reference) ([]bundleMatch, error) 
 	return result, nil
 }
 
-func registeredMatches(ref Reference) []bundleMatch {
+func registeredMatches(ctx context.Context, ref Reference) []bundleMatch {
 	dir, err := registryDirectory()
 	if err != nil {
 		return nil
@@ -106,7 +106,7 @@ func registeredMatches(ref Reference) []bundleMatch {
 			continue
 		}
 		ws := NewWorkspace(WorkspaceOptions{Workspace: workspace, ReadOnly: true})
-		candidates, _ := ws.referenceMatches(ref)
+		candidates, _ := ws.referenceMatches(ctx, ref)
 		for _, candidate := range candidates {
 			key := candidate.mount.SourcePath
 			if !seen[key] {
@@ -144,13 +144,24 @@ func (w *LocalWorkspace) ResolveReference(ctx context.Context, raw string, regis
 	if err != nil {
 		return ReferenceTarget{}, err
 	}
-	matches, err := w.referenceMatches(ref)
+	matches, err := w.referenceMatches(ctx, ref)
 	if err != nil && !(registry && ErrorCode(err) == ErrNoActiveWorkspace) {
 		return ReferenceTarget{}, err
 	}
 	matches = preferReferenceSource(ctx, ref, matches)
 	if len(matches) == 0 && registry {
-		matches = preferReferenceSource(ctx, ref, registeredMatches(ref))
+		// A connected checkout must not pick up a removed selection from a
+		// different workspace remembered on this machine.
+		if ws, err := w.resolvedWorkspace(); err == nil && ws.WorkspaceDir != "" {
+			binding, err := vfs.LoadProject(ws.WorkspaceDir)
+			if err != nil {
+				return ReferenceTarget{}, NormalizeError(err)
+			}
+			registry = binding == nil
+		}
+		if registry {
+			matches = preferReferenceSource(ctx, ref, registeredMatches(ctx, ref))
+		}
 	}
 	if len(matches) == 0 {
 		message := "Bundle not found. Select a matching checkout with --workspace or run factile status there."
@@ -192,12 +203,18 @@ func (w *LocalWorkspace) ResolveReference(ctx context.Context, raw string, regis
 		opts := match.ws.opts
 		opts.ReadOnly = true
 		target.Workspace = NewWorkspace(opts)
+		target.Workspace.session = match.ws.session
+		target.Workspace.projectPin = m.ProjectSource
 		for i, other := range match.mounts {
 			if other.MountPath == m.MountPath {
 				match.mounts[i] = m
 			}
+			// A reference may outlive this request. Never retain a materialized
+			// project mount as an unchecked reference to private content.
+			if m.ProjectSource == nil && other.ProjectSource == nil {
+				target.Workspace.referenceMounts = append(target.Workspace.referenceMounts, match.mounts[i])
+			}
 		}
-		target.Workspace.referenceMounts = match.mounts
 	}
 	t, err := vfs.Resolve(match.mounts, target.Path)
 	if err != nil {

@@ -311,6 +311,33 @@ the last snapshot and report it as stale (authentication or permission failures
 fail closed). Without a usable snapshot, the read fails with
 `remote_source_unavailable` (or `auth_required` for private hosted sources).
 
+## Connect a team project
+
+Use CLI 0.13.0 or later and a server with project support. In Cloud, choose
+**Library → Add to project**. Copy the first connection command from the
+project page and run it at the root of each checkout. For example:
+
+```bash
+factile version
+factile connect acme/intake
+factile status
+```
+
+Commit `factile.project.toml` with the workspace. Keep `.factile/` local.
+After cloning, each teammate runs `factile connect` and signs in with their
+own account. Use `--no-browser` for a headless terminal. Set `FACTILE_SERVER`
+first for a custom server. Start your agent with the same CLI on PATH.
+
+Connected reads require network access to check permissions and approved
+revisions. Project membership alone does not grant access to a knowledge
+base. A pinned selection stays fixed until a manager updates it. When a
+running MCP reader reports a revision change, refresh and read again.
+
+For a correction, use `factile read <path> --json` to inspect the source
+and `factile propose --help` for the required revision, link, channel and
+evidence. Cloud proposals await review. Git and external sources return
+instructions for contacting the maintainer.
+
 ## Factile Cloud Authentication, Remote Mounts, and Publishing
 
 Local and Git workspaces work completely offline with no account. To mount

@@ -1,5 +1,9 @@
 # Documentation Log
 
+## 2026-12-31
+
+- Updated [contributor guidance](guides/contributing.md) for released reader selection, skill repair and focused Go tests.
+
 ## 2026-12-17
 
 - Added [sharing and opening Factile links](/guides/references), including desktop registration, offline bundle IDs and version selection.

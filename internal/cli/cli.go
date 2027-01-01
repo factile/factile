@@ -214,6 +214,10 @@ func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 		return runLink(ctx, ws, args, global, stdout)
 	case "open":
 		return runOpen(ctx, ws, args, global, stdout)
+	case "connect":
+		return runConnect(ctx, args, global, stdout, stderr)
+	case "propose":
+		return runPropose(ctx, ws, args, global, stdin, stdout)
 	case "init":
 		return runInit(ctx, args, global, stdin, stdout)
 	case "migrate":
@@ -1568,8 +1572,19 @@ func runMCP(ctx context.Context, global globals, args []string, stdin io.Reader,
 		return 2, fmt.Errorf("MCP serve requires --stdio")
 	}
 	if global.OKFBundle == "" {
-		if err := requireCLIWorkspace(global); err != nil {
-			return 0, err
+		workspace, err := vfs.ResolveWorkspace(vfs.ResolveWorkspaceOptions{Workspace: global.Workspace})
+		if err != nil {
+			return 0, factile.NormalizeError(err)
+		}
+		project, err := vfs.LoadProject(workspace.WorkspaceDir)
+		if err != nil {
+			return 0, factile.NormalizeError(err)
+		}
+		if project != nil && !readOnly {
+			// Preserve deliberate curator installs. Other connected sessions
+			// have the same reader default as the generated configuration.
+			install := skill.InspectRepoInstall(workspace.WorkspaceDir)
+			readOnly = !(install.MCPCurrent && install.Mode == skill.ModeCurator)
 		}
 	}
 	ws := factile.NewWorkspace(factile.WorkspaceOptions{Workspace: global.Workspace, OKFBundle: global.OKFBundle})
@@ -2271,7 +2286,7 @@ func exitCode(code string) int {
 		return 3
 	case factile.ErrMountNotFound, factile.ErrNoActiveWorkspace, factile.ErrInvalidWorkspace, factile.ErrInvalidBundle, factile.ErrAmbiguousTarget, factile.ErrConceptNotFound, factile.ErrPathIsNotBundle, factile.ErrPathIsNotConcept, "publisher_not_found", "bundle_not_found", "revision_not_found":
 		return 4
-	case factile.ErrConceptAlreadyExist, factile.ErrPathAlreadyExists, factile.ErrRevisionRequired, factile.ErrRevisionMismatch, factile.ErrSectionNotFound, factile.ErrSectionAmbiguous, factile.ErrTextNotFound, factile.ErrTextAmbiguous, "publisher_already_exists", "bundle_already_exists", "idempotency_key_conflict":
+	case factile.ErrConceptAlreadyExist, factile.ErrPathAlreadyExists, factile.ErrRevisionRequired, factile.ErrRevisionMismatch, factile.ErrChannelMismatch, factile.ErrBundleLinkMismatch, factile.ErrSectionNotFound, factile.ErrSectionAmbiguous, factile.ErrTextNotFound, factile.ErrTextAmbiguous, "publisher_already_exists", "bundle_already_exists", "idempotency_key_conflict":
 		return 5
 	case factile.ErrSourceReadOnly, factile.ErrUnsafeSourcePath, factile.ErrUnsupportedSource, factile.ErrRemoteSourceUnavailable, factile.ErrRevisionNotAvailable, factile.ErrAuthRequired, factile.ErrPermissionDenied, factile.ErrEntitlementDenied, factile.ErrRateLimited, factile.ErrSourceNotFound, factile.ErrAmbiguousSource, factile.ErrInvalidSourceURI, factile.ErrInvalidSourceSelector, factile.ErrCacheMiss:
 		return 6

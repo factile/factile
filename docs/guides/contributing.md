@@ -1,10 +1,13 @@
 ---
 type: Guide
 title: Contributing
-description: Build, test, document, and review changes to the public Factile CLI repository.
+description: "Build the CLI, configure local MCP, run focused Go package tests and the complete contributor verification gate."
 tags: [factile, cli, contributing, verification]
 legacy_metadata:
   timestamp: "2026-07-15T00:00:00+02:00"
+generated:
+  at: "2026-12-31T16:37:43.202555918Z"
+  by: factile/v0.12.0
 ---
 
 # Contributing
@@ -41,7 +44,27 @@ Keep source-capability, locking, and revision checks in the workspace rather
 than duplicating them in adapters. Keep JSON results stable; text can improve as
 presentation.
 
+## Local agent setup
+
+Start the agent at the repository root with the trusted v0.12.0 release
+first on PATH. Use `factile version` and `factile skill doctor codex --json`
+in that same environment. The standard managed MCP command is
+`factile mcp serve --stdio --read-only`. Doctor probes also run through
+PATH. An absolute CLI invocation alone does not control those child processes.
+
+For authorized repair use
+`factile skill install codex --scope repo --mode reader --profile software`.
+Restart the host after changing PATH or the reader. Exercise a development
+build separately using `go build -o bin/factile ./cmd/factile` and a
+command-scoped PATH if needed. An unchanged version string alone does
+not establish release provenance.
+
 ## Verification
+
+For a focused unit test, run the owning Go package first. For example,
+`go test ./pkg/search` exercises ranking and `go test ./pkg/skill`
+checks reader setup. Use `go test ./pkg/factile ./pkg/mcpserver` to check
+workspace behavior across adapters.
 
 Run the complete repository gate:
 

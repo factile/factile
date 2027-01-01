@@ -11,7 +11,7 @@ import (
 )
 
 func (w *LocalWorkspace) mountsForTarget(ctx context.Context, normalized string) ([]vfs.Mount, error) {
-	mounts, err := w.mounts()
+	mounts, err := w.mountsAt(ctx, normalized)
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -33,7 +33,7 @@ func isRemoteManagedMount(kind string) bool {
 }
 
 func (w *LocalWorkspace) mountsForScope(ctx context.Context, normalized string) ([]vfs.Mount, error) {
-	mounts, err := w.mounts()
+	mounts, err := w.mountsAt(ctx, normalized)
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
@@ -50,7 +50,7 @@ func (w *LocalWorkspace) mountsForScope(ctx context.Context, normalized string) 
 }
 
 func (w *LocalWorkspace) mountsForValidationScope(ctx context.Context, normalized string) ([]vfs.Mount, []ValidationIssue, map[string]bool, error) {
-	mounts, err := w.mounts()
+	mounts, err := w.mountsAt(ctx, normalized)
 	if err != nil {
 		return nil, nil, nil, NormalizeError(err)
 	}
@@ -59,7 +59,7 @@ func (w *LocalWorkspace) mountsForValidationScope(ctx context.Context, normalize
 	var gitIndexes []int
 	var remoteIndexes []int
 	for index, mount := range mounts {
-		if !isRemoteManagedMount(mount.Kind) || !mountIntersectsScope(mount.MountPath, normalized) {
+		if mount.ProjectSource != nil || !isRemoteManagedMount(mount.Kind) || !mountIntersectsScope(mount.MountPath, normalized) {
 			continue
 		}
 		if mount.Kind == vfs.SourceKindGit {
@@ -177,6 +177,9 @@ func (w *LocalWorkspace) hydrateMountIndexes(ctx context.Context, mounts []vfs.M
 	var remoteCache *remotesource.Cache
 	for _, index := range indexes {
 		mount := mounts[index]
+		if mount.ProjectSource != nil {
+			continue
+		}
 		switch mount.Kind {
 		case vfs.SourceKindGit:
 			if gitCache == nil {
@@ -221,7 +224,7 @@ func (w *LocalWorkspace) cachedLinkMounts(mounts []vfs.Mount) []vfs.Mount {
 	var remoteCache *remotesource.Cache
 	copied := false
 	for index, mount := range mounts {
-		if !isRemoteManagedMount(mount.Kind) || mount.SourcePath != "" {
+		if mount.ProjectSource != nil || !isRemoteManagedMount(mount.Kind) || mount.SourcePath != "" {
 			continue
 		}
 		if mount.Kind == vfs.SourceKindGit {

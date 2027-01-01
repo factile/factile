@@ -29,6 +29,7 @@ func writeBundleFixture(t *testing.T) string {
 	writeFile(t, filepath.Join(dir, "index.md"), "---\nokf_version: \"0.3\"\ntitle: Acme Handbook\ndescription: Company engineering standards\n---\n\n# Acme Handbook\n")
 	writeFile(t, filepath.Join(dir, "guides", "deploy.md"), "---\ntype: Guide\ntitle: Deploy Guide\ndescription: How to deploy safely\ntags: [deploy, release]\n---\n\n# Deploy Guide\n\nVerify staging before production.\n")
 	// Workspace control files that must be excluded from published archive.
+	writeFile(t, filepath.Join(dir, "factile.project.toml"), "[project]\nname = \"acme/forecast\"\nid = \"project_1\"\n")
 	writeFile(t, filepath.Join(dir, "external.mount.toml"), "source = \"factile://public/ref\"\nwritable = false\n")
 	if err := os.MkdirAll(filepath.Join(dir, ".factile", "cache"), 0o755); err != nil {
 		t.Fatal(err)

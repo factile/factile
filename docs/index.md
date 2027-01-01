@@ -17,7 +17,7 @@ okf_version: "0.2"
 - [Precise document editing and compact receipts](guides/editing-documents.md)
 - [Initialize and migrate OKF bundles](guides/migrating-okf.md)
 - [Agents, skill versions and upgrades, and local MCP](/guides/agents-and-mcp.md)
-- [Contributing](guides/contributing.md)
+- [Contributing, local agent setup and tests](guides/contributing.md)
 - [Troubleshooting](guides/troubleshooting.md)
 - [Command reference](reference/commands.md)
 - [Profiles and recipes](reference/profiles.md)

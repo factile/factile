@@ -409,7 +409,7 @@ func isExcludedBundleFile(rel, base, lowerBase string) bool {
 	if strings.HasSuffix(lowerBase, ".mount.toml") {
 		return true
 	}
-	if rel == vfs.ManifestFilename {
+	if rel == vfs.ManifestFilename || lowerBase == vfs.ProjectFilename {
 		return true
 	}
 	return false

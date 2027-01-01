@@ -31,6 +31,9 @@ type Server struct {
 const Instructions = "Use Factile for local and read-only Git OKF knowledge. For architecture, design, documentation, review, runbook, standards, policy, legal, compliance, or domain tasks, discover paths, retrieve focused context, then read specific concepts as needed. Do not edit knowledge unless explicitly asked."
 
 func New(workspace factile.Workspace, opts Options) *Server {
+	if local, ok := workspace.(*factile.LocalWorkspace); ok {
+		workspace = local.NewReaderSession()
+	}
 	return &Server{workspace: workspace, opts: opts}
 }
 

@@ -16,6 +16,10 @@ func (w *LocalWorkspace) Stat(ctx context.Context, inputPath string, opts StatOp
 	if err != nil {
 		return StatResult{}, NormalizeError(err)
 	}
+	w, err = w.forProject(ctx, normalized)
+	if err != nil {
+		return StatResult{}, err
+	}
 	card, err := w.cardForPath(ctx, normalized, true)
 	if err != nil {
 		return StatResult{}, err

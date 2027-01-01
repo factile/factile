@@ -75,11 +75,13 @@ type PrincipalInfo struct {
 // ActiveToken is an in-memory bearer token ready for an API call.
 // Never serialize this struct to CLI output or workspace files.
 type ActiveToken struct {
-	Server         string
-	AccessToken    string
-	OrganizationID string
-	Source         string // "stored" or "env"
-	Refreshed      bool
+	Server           string
+	AccessToken      string
+	PrincipalID      string
+	OrganizationID   string
+	OrganizationSlug string
+	Source           string // "stored" or "env"
+	Refreshed        bool
 }
 
 // LoginOptions configures factile auth login.
@@ -627,24 +629,31 @@ func (c *Client) EnsureToken(ctx context.Context, server string) (ActiveToken, e
 		if refreshErr != nil {
 			return ActiveToken{}, refreshErr
 		}
-		return ActiveToken{
-			Server:         normalized,
-			AccessToken:    updated.AccessToken,
-			OrganizationID: updated.OrganizationID,
-			Source:         "stored",
-			Refreshed:      true,
-		}, nil
+		return storedToken(normalized, updated, true), nil
 	}
+	return storedToken(normalized, cred, false), nil
+}
+
+func storedToken(server string, cred StoredCredential, refreshed bool) ActiveToken {
 	return ActiveToken{
-		Server:         normalized,
-		AccessToken:    cred.AccessToken,
-		OrganizationID: cred.OrganizationID,
-		Source:         "stored",
-	}, nil
+		Server:           server,
+		AccessToken:      cred.AccessToken,
+		PrincipalID:      cred.PrincipalID,
+		OrganizationID:   cred.OrganizationID,
+		OrganizationSlug: cred.OrganizationSlug,
+		Source:           "stored",
+		Refreshed:        refreshed,
+	}
 }
 
 // ForceRefresh rotates the stored refresh token for server (e.g. after a 401 response).
 func (c *Client) ForceRefresh(ctx context.Context, server string) (ActiveToken, error) {
+	return c.ForceRefreshFor(ctx, server, nil)
+}
+
+// ForceRefreshFor only retries a bound operation with the credential that
+// issued its rejected access token. A concurrent login requires a new operation.
+func (c *Client) ForceRefreshFor(ctx context.Context, server string, expected *ActiveToken) (ActiveToken, error) {
 	normalized, err := c.ResolveServer(server)
 	if err != nil {
 		return ActiveToken{}, err
@@ -659,6 +668,9 @@ func (c *Client) ForceRefresh(ctx context.Context, server string) (ActiveToken, 
 	if err != nil {
 		return ActiveToken{}, err
 	}
+	if expected != nil && (!ok || expected.Server != normalized || expected.AccessToken != cred.AccessToken || expected.PrincipalID != cred.PrincipalID) {
+		return ActiveToken{}, &Error{Code: "permission_denied", Message: "The active Factile session changed. Check your account and retry the operation."}
+	}
 	if !ok || cred.RefreshToken == "" {
 		return ActiveToken{}, &Error{
 			Code:    "auth_required",
@@ -669,13 +681,7 @@ func (c *Client) ForceRefresh(ctx context.Context, server string) (ActiveToken, 
 	if err != nil {
 		return ActiveToken{}, err
 	}
-	return ActiveToken{
-		Server:         normalized,
-		AccessToken:    updated.AccessToken,
-		OrganizationID: updated.OrganizationID,
-		Source:         "stored",
-		Refreshed:      true,
-	}, nil
+	return storedToken(normalized, updated, true), nil
 }
 
 // OptionalToken returns an ActiveToken if logged in (or FACTILE_TOKEN is set),

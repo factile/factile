@@ -1,0 +1,5 @@
+# factile:codex-mcp:start
+[mcp_servers.factile]
+command = "factile"
+args = ["mcp", "serve", "--stdio", "--read-only"]
+# factile:codex-mcp:end
