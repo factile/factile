@@ -496,14 +496,15 @@ fi
   export FACTILE_SERVER=http://127.0.0.1:1 FACTILE_TOKEN=
   mkdir -p "$HOME" "$tmpdir/setup-checkout"
   cd "$tmpdir/setup-checkout"
-  printf 'no\n' | script -qec "\"$factile_bin\" setup codex" /dev/null > "$tmpdir/setup.txt"
-  require_contains "$tmpdir/setup.txt" 'Sign in to Factile Cloud (http://127.0.0.1:1)'
-  require_contains "$tmpdir/setup.txt" 'Continuing locally'
-  require_not_contains "$tmpdir/setup.txt" 'Device code'
+  script -qec "\"$factile_bin\" setup codex" /dev/null </dev/null > "$tmpdir/setup.txt"
+  require_contains "$tmpdir/setup.txt" 'Sign-in failed'
+  require_contains "$tmpdir/setup.txt" 'Onboard this project to Factile.'
+  require_not_contains "$tmpdir/setup.txt" '[y/N]'
+  require_not_contains "$tmpdir/setup.txt" 'SKILL.md'
   test -f "$HOME/.agents/skills/factile-onboard/SKILL.md"
   for option in --offline --json --quiet; do
-    printf 'no\n' | script -qec "\"$factile_bin\" setup codex $option" /dev/null > "$tmpdir/setup-skipped.txt"
-    require_not_contains "$tmpdir/setup-skipped.txt" 'Sign in to Factile Cloud'
+    script -qec "\"$factile_bin\" setup codex $option" /dev/null </dev/null > "$tmpdir/setup-skipped.txt"
+    require_not_contains "$tmpdir/setup-skipped.txt" 'Sign-in failed'
   done
   test -z "$(find . -mindepth 1 -print -quit)"
 )

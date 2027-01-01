@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	clirender "github.com/factile/factile/internal/cli/render"
 	"github.com/factile/factile/pkg/cloudauth"
 	"github.com/factile/factile/pkg/factile"
 )
@@ -28,7 +29,7 @@ func TestSetupCodexOutsideWorkspace(t *testing.T) {
 
 	t.Setenv("FACTILE_TOKEN", "synthetic-environment-token")
 	var envOutput bytes.Buffer
-	if msg := setupCloud(t.Context(), nil, &envOutput, &envOutput); !strings.Contains(msg, "FACTILE_TOKEN") || strings.Contains(msg, "synthetic") || envOutput.Len() != 0 {
+	if msg := setupCloud(t.Context(), &envOutput, clirender.Styles{}); !strings.Contains(msg, "FACTILE_TOKEN") || strings.Contains(msg, "synthetic") || envOutput.Len() != 0 {
 		t.Fatal("setup should leave environment authentication alone")
 	}
 	t.Setenv("FACTILE_TOKEN", "")
@@ -77,6 +78,9 @@ func TestSetupCodexOutsideWorkspace(t *testing.T) {
 		if args[len(args)-1] == "--quiet" && out.Len() != 0 {
 			t.Fatal("quiet setup wrote output")
 		}
+		if args[len(args)-1] != "--quiet" && (!strings.Contains(out.String(), "Get me started with this project.") || strings.Contains(out.String(), "Onboard this project") || strings.Contains(out.String(), "SKILL.md")) {
+			t.Fatalf("expected only the connected project prompt: %s", &out)
+		}
 	}
 	for _, path := range sentinels {
 		if got, err := os.ReadFile(path); err != nil || string(got) != "leave unchanged" {
@@ -98,28 +102,54 @@ func TestSetupCodexOutsideWorkspace(t *testing.T) {
 	}
 }
 
-func TestSetupCloudOnlyWithConsentAndReusesSession(t *testing.T) {
+func TestSetupCodexReceipt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("TERM", "xterm-256color")
+	t.Chdir(t.TempDir())
+	for _, test := range []struct {
+		mode, noColor string
+		styled        bool
+	}{
+		{"auto", "", false},
+		{"always", "", true},
+		{"never", "", false},
+		{"always", "1", false},
+	} {
+		t.Setenv("NO_COLOR", test.noColor)
+		var out bytes.Buffer
+		if code := Run(t.Context(), []string{"setup", "codex", "--offline", "--color", test.mode}, nil, &out, &out); code != 0 {
+			t.Fatalf("setup failed: %s", &out)
+		}
+		if test.styled {
+			if !strings.Contains(out.String(), "\x1b[") || !strings.Contains(out.String(), "Onboard this project to Factile.") {
+				t.Fatalf("missing highlighted prompt: %q", &out)
+			}
+		} else if out.String() != "✓ Factile is ready for Codex\n\nOpen Codex in your project and say\n  “Onboard this project to Factile.”\n" {
+			t.Fatalf("unexpected plain output: %q", &out)
+		}
+	}
+}
+
+func TestSetupCloudShowsOneLinkAndReusesSession(t *testing.T) {
 	srv, access, refresh := cliLoginFixture(t)
 	t.Setenv("FACTILE_SERVER", srv.URL)
 	mux := srv.Config.Handler.(*http.ServeMux)
 	mux.HandleFunc("GET /api/v1/auth/principal", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"kind":"human","principal_id":"user","organizations":[{"organization_id":"1","slug":"one"},{"organization_id":"2","slug":"two"}]}`)
 	})
-	var out, prompt bytes.Buffer
-	for _, input := range []string{"", "\n", "no\n"} {
-		message := setupCloud(t.Context(), strings.NewReader(input), &out, &prompt)
-		if !strings.Contains(message, "locally") || prompt.Len() != 0 || !strings.Contains(out.String(), srv.URL) {
-			t.Fatal("decline should leave login untouched")
-		}
-	}
-	if msg := setupCloud(t.Context(), strings.NewReader("yes\n"), &out, &prompt); !strings.Contains(msg, "Signed in") {
+	var prompt bytes.Buffer
+	msg := setupCloud(t.Context(), &prompt, clirender.NewStyles(true))
+	if !strings.Contains(msg, "Signed in") || strings.Contains(msg, "WXYZ-1234") {
 		t.Fatal(msg)
 	}
-	if !strings.Contains(prompt.String(), "WXYZ-1234") || !strings.Contains(prompt.String(), "any device") || strings.Contains(out.String(), "WXYZ-1234") {
-		t.Fatal("approval must be shown only on the private prompt stream")
+	if !strings.Contains(prompt.String(), srv.URL+"/oauth/device/?user_code=WXYZ-1234") || strings.Count(prompt.String(), "WXYZ-1234") != 1 ||
+		!strings.Contains(prompt.String(), "Ctrl+C to skip") || strings.Contains(prompt.String(), "[y/N]") {
+		t.Fatalf("expected one direct sign-in link: %q", &prompt)
 	}
 	for _, secret := range []string{access, refresh, "dev-code-cli"} {
-		if strings.Contains(out.String()+prompt.String(), secret) {
+		if strings.Contains(msg+prompt.String(), secret) {
 			t.Fatal("login exposed a credential")
 		}
 	}
@@ -128,13 +158,12 @@ func TestSetupCloudOnlyWithConsentAndReusesSession(t *testing.T) {
 		t.Fatal("setup should defer selection when multiple organizations are available")
 	}
 	t.Setenv("FACTILE_SERVER", "") // Use the server saved by login.
-	out.Reset()
 	prompt.Reset()
-	if msg := setupCloud(t.Context(), strings.NewReader("yes\n"), &out, &prompt); !strings.Contains(msg, "Already signed in") || out.Len()+prompt.Len() != 0 {
+	if msg := setupCloud(t.Context(), &prompt, clirender.Styles{}); !strings.Contains(msg, "Signed in") || prompt.Len() != 0 {
 		t.Fatal("setup prompted a signed-in user")
 	}
 	srv.Close()
-	if msg := setupCloud(t.Context(), strings.NewReader("yes\n"), &out, &prompt); !strings.Contains(msg, "locally") || out.Len()+prompt.Len() != 0 {
+	if msg := setupCloud(t.Context(), &prompt, clirender.Styles{}); !strings.Contains(msg, "locally") || prompt.Len() != 0 {
 		t.Fatal("unreachable server triggered reauthentication")
 	}
 }
@@ -150,16 +179,20 @@ func TestOnboardingAgentConnectNeverStartsSignIn(t *testing.T) {
 	}
 }
 
-func TestSetupCloudDenied(t *testing.T) {
+func TestSetupCloudManualCodeAndDenial(t *testing.T) {
 	srv, _, _ := cliLoginFixture(t)
 	t.Setenv("FACTILE_SERVER", srv.URL)
-	srv.Config.Handler.(*http.ServeMux).HandleFunc("POST /oauth/token/", func(w http.ResponseWriter, r *http.Request) {
+	mux := srv.Config.Handler.(*http.ServeMux)
+	mux.HandleFunc("POST /oauth/device/authorization/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"device_code":"private","user_code":"MANUAL","verification_uri":"%s/approve"}`, srv.URL)
+	})
+	mux.HandleFunc("POST /oauth/token/", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprint(w, `{"error":"access_denied"}`)
 	})
-	var out, prompt bytes.Buffer
-	msg := setupCloud(t.Context(), strings.NewReader("y\n"), &out, &prompt)
-	if !strings.Contains(msg, "denied") || !strings.Contains(msg, "locally") || strings.Count(prompt.String(), "Device code:") != 1 {
+	var prompt bytes.Buffer
+	msg := setupCloud(t.Context(), &prompt, clirender.Styles{})
+	if !strings.Contains(msg, "denied") || !strings.Contains(msg, "locally") || !strings.Contains(prompt.String(), srv.URL+"/approve\n  Enter code MANUAL") {
 		t.Fatal("expected one sign-in attempt and a local fallback")
 	}
 }

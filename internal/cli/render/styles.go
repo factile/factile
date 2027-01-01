@@ -4,6 +4,8 @@ import "charm.land/lipgloss/v2"
 
 type Styles struct {
 	Heading lipgloss.Style
+	Success lipgloss.Style
+	Link    lipgloss.Style
 	Path    lipgloss.Style
 	Label   lipgloss.Style
 	Value   lipgloss.Style
@@ -18,6 +20,8 @@ func NewStyles(colorEnabled bool) Styles {
 	}
 	return Styles{
 		Heading: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#3b82f6")),
+		Success: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#16a34a")),
+		Link:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#0891b2")),
 		Path:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#ffffff")),
 		Label:   lipgloss.NewStyle().Foreground(lipgloss.Color("#64748b")),
 		Value:   lipgloss.NewStyle().Foreground(lipgloss.Color("#e2e8f0")),

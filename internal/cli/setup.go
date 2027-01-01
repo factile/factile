@@ -1,16 +1,18 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
 
+	clirender "github.com/factile/factile/internal/cli/render"
 	"github.com/factile/factile/pkg/cloudauth"
 	"github.com/factile/factile/pkg/factile"
 	"github.com/factile/factile/pkg/skill"
+	"github.com/factile/factile/pkg/vfs"
 )
 
 const setupUsage = `factile setup codex [--offline] [--json]
@@ -18,9 +20,9 @@ const setupUsage = `factile setup codex [--offline] [--json]
 Install or update the factile-onboard skill for your user. No workspace
 required. This leaves the project, reader/curator skill and MCP settings alone.
 
-In a private terminal, setup checks your configured Factile Cloud session
-and offers sign-in if needed. Approve on any device. Keep the link and code
-private. --offline, --json, --quiet and redirected streams skip Cloud entirely.
+In a private terminal, setup shows a sign-in link if needed. Open it on
+any device or press Ctrl+C to skip. Keep the link and code private.
+--offline, --json, --quiet and redirected streams skip Cloud entirely.
 
 Open Codex in a project and say "Onboard this project to Factile."
 In a checkout with factile.project.toml, say "Get me started with this project."
@@ -61,24 +63,33 @@ func runSetup(ctx context.Context, args []string, global globals, stdin io.Reade
 	if global.Quiet {
 		return 0, nil
 	}
-	fmt.Fprintf(stdout, "Factile onboarding files ready at %s\n", path)
-	if len(args) == 2 && initTerminal(stdin, stdout) && initTerminal(stdin, stderr) {
-		fmt.Fprintln(stdout, setupCloud(ctx, stdin, stdout, stderr))
-	} else {
-		fmt.Fprintln(stdout, "Cloud skipped. For sign-in, run factile setup codex in your private terminal.")
+	renderer, err := newRenderer(global, stdout)
+	if err != nil {
+		return 0, err
 	}
-	_, err = fmt.Fprintln(stdout, `Open Codex in your project and say "Onboard this project to Factile."
-Already connected? Say "Get me started with this project."
-If Codex is already open, ask it to read the skill file above.`)
+	styles := renderer.Styles()
+	fmt.Fprintln(stdout, styles.Success.Render("✓ Factile is ready for Codex"))
+	if len(args) == 2 {
+		if initTerminal(stdin, stdout) && initTerminal(stdin, stderr) {
+			fmt.Fprintln(stdout, setupCloud(ctx, stderr, styles))
+		} else {
+			fmt.Fprintln(stdout, "To sign in, run factile setup codex in a private terminal.")
+		}
+	}
+	prompt := "Onboard this project to Factile."
+	if info, err := os.Lstat(vfs.ProjectFilename); err == nil && info.Mode().IsRegular() {
+		prompt = "Get me started with this project."
+	}
+	_, err = fmt.Fprintf(stdout, "\nOpen Codex in your project and say\n  %s\n", styles.Heading.Render("“"+prompt+"”"))
 	return 0, err
 }
 
 // Only called with all three streams attached to a terminal. Keep device
 // prompts there and never echo a server error or credential into a receipt.
-func setupCloud(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) string {
-	const unavailable = "Could not check Factile Cloud. Continue locally or retry factile setup codex later."
+func setupCloud(ctx context.Context, stderr io.Writer, styles clirender.Styles) string {
+	unavailable := styles.Warning.Render("Cloud unavailable. Continue locally or retry factile setup codex.")
 	if strings.TrimSpace(os.Getenv("FACTILE_TOKEN")) != "" {
-		return "FACTILE_TOKEN is set. Check the intended account with factile auth status before Cloud discovery."
+		return "FACTILE_TOKEN is set. Check your account with factile auth status."
 	}
 	client, err := newCloudAuthClient()
 	if err != nil {
@@ -88,21 +99,36 @@ func setupCloud(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) 
 	if err != nil || status.State == "unreachable" {
 		return unavailable
 	}
+	server := status.Server
+	if server == cloudauth.DefaultServerURL {
+		server = "Factile Cloud"
+	}
+	signedIn := styles.Success.Render("✓ Signed in to " + server)
 	if status.Authenticated && status.State == "authenticated" {
-		return "Already signed in to " + status.Server + "."
+		return signedIn
 	}
-	question := "Sign in to Factile Cloud (" + status.Server + ") now?"
-	yes, _, err := promptConfirmation(bufio.NewReader(stdin), stdout, question, false)
-	if err != nil || !yes {
-		return "Continuing locally. Rerun factile setup codex to sign in later."
-	}
-	fmt.Fprintln(stderr, "Use any device to approve. Keep the link and code private.")
-	_, err = client.Login(ctx, cloudauth.LoginOptions{Server: status.Server, DeferOrganization: true}, loginPrompt(globals{}, stdout, stderr, true))
-	if err != nil {
-		if factile.ErrorCode(factile.NormalizeError(err)) == "auth_denied" {
-			return "Sign-in denied. Continue locally or rerun factile setup codex later."
+
+	loginCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	_, err = client.Login(loginCtx, cloudauth.LoginOptions{Server: status.Server, DeferOrganization: true}, func(auth cloudauth.DeviceAuthorization) {
+		fmt.Fprintf(stderr, "\nClick the link to sign in to %s\n", server)
+		if auth.VerificationURIComplete != "" {
+			fmt.Fprintln(stderr, "  "+styles.Link.Render(auth.VerificationURIComplete))
+		} else {
+			fmt.Fprintln(stderr, "  "+styles.Link.Render(auth.VerificationURI))
+			fmt.Fprintln(stderr, "  Enter code", styles.Heading.Render(auth.UserCode))
 		}
-		return "Sign-in did not complete. Continue locally or retry factile setup codex later."
+		fmt.Fprintln(stderr, styles.Muted.Render("Waiting for approval · Ctrl+C to skip"))
+		fmt.Fprintln(stderr)
+	})
+	if err == nil {
+		return signedIn
 	}
-	return "Signed in to " + status.Server + "."
+	if loginCtx.Err() != nil {
+		return "\nSign-in skipped."
+	}
+	if factile.ErrorCode(factile.NormalizeError(err)) == "auth_denied" {
+		return styles.Warning.Render("Sign-in denied. You can continue locally.")
+	}
+	return styles.Warning.Render("Sign-in failed. Retry with factile setup codex.")
 }
