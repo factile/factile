@@ -124,6 +124,7 @@ func (r *Renderer) RenderHelp(w io.Writer) error {
 			{command: "auth logout [--server <url>]", description: "Revoke session and remove stored credentials"},
 			{command: "catalog --org <slug>", description: "List visible projects, knowledge bases and defaults without a workspace"},
 			{command: "publish [bundle-dir] --to factile://<pub>/<bundle>", description: "Validate, package, and publish a bundle to Factile Cloud"},
+			{command: "material stage|accept|lookup|fetch", description: "Capture private evidence, locate a record or save one exact original"},
 		}},
 		{title: "Agents and MCP", items: []helpItem{
 			{command: "skill install codex --scope repo|user", description: "Advanced agent guidance reconfiguration"},

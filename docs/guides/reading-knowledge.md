@@ -5,6 +5,9 @@ description: Navigate, read, search, assemble context, inspect links, and valida
 tags: [factile, cli, reader, context]
 legacy_metadata:
   timestamp: "2026-07-27T00:00:00+02:00"
+generated:
+  at: "2027-01-02T00:18:04.423060575Z"
+  by: factile/v0.14.0
 ---
 
 # Reading Knowledge
@@ -70,6 +73,58 @@ factile /guides
 ```
 
 It tries `read` first, then `list` only when no document exists at the path.
+
+## Read a Material
+
+`list`, `list --brief`, `stat` and `search` include the OKF type for each
+concept. A `Material` describes retained files. A `Forwarding Stub` points
+to the current path. Folders and mounts have no concept type. Search
+matches record metadata and body text. It never looks inside the files.
+
+A permitted local copy supports reading, search, links and validation
+offline. `factile validate / --json` reports file association and
+availability as `unconfirmed`. Private hosted snapshots still require
+online access checks. No original downloads during browsing or lookup.
+
+After signing in, look up the ID and request one exact filename from the
+record. Replace the sample ID and version with the ones you inspected.
+
+```bash
+factile material lookup mat_example --json
+factile material fetch mat_example --material-version ver_first \
+  --file data.csv --output ./review-copy.csv --json
+```
+
+An exact file request can retrieve a previously authorized version after
+a same-name replacement, subject to current access and retention. Supply
+`--revision` to check a particular source snapshot or `--ref` to limit
+the request to a channel head. A missing original never falls back to
+newer bytes. A connection failure returns `remote_source_unavailable`.
+
+Without a hosted selection the Server can resolve the owner from the ID.
+In a workspace with hosted sources, use `--source factile://example/reports`
+when several are eligible. A project snapshot, pinned mount or resolved
+reference limits both operations to that revision. An ID first added later
+stays hidden even when you request the later revision.
+
+A mount saved with `--ref stable` follows that channel. Lookup uses its head.
+Fetch can read an older version released on the same channel. Pass
+`--revision` to select a release or `--ref stable` on the fetch itself to
+require the current head. A floating mount without a saved ref follows the
+source's default channel. Access to other channels never widens the mount.
+The CLI checks that the Server honors this restriction before requesting
+a file. Without confirmation it returns `remote_source_unavailable`.
+
+With `--view` the record must be visible in a selected hosted mount and
+a fetch uses that same record revision. To retrieve an older version
+through a view, supply its visible source revision.
+
+Choose an unused filename outside Factile state and read-only mounts.
+Factile checks transfer completion and saves a private file using a
+hard link in the destination directory. A failed transfer leaves no
+partial result and preserves existing files. There is no original cache
+or background synchronization. See the [command reference](../reference/commands.md)
+for capture, correction and Git handoff.
 
 ## Read a document's Git history
 

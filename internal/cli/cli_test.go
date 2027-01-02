@@ -548,6 +548,7 @@ func TestCLIJSONReaderContractShapes(t *testing.T) {
 	}
 	first := search.Results[0]
 	if first.Concept.Path != "/product-docs/workflows/invoice-import" ||
+		first.Concept.Type != "Workflow" ||
 		first.Concept.Resource != "factile:test/product-docs/workflows/invoice-import" ||
 		first.Score <= 0 ||
 		!strings.Contains(first.Snippet, "Current Flow") {
@@ -578,6 +579,18 @@ func TestCLIJSONReaderContractShapes(t *testing.T) {
 		t.Fatalf("unexpected brief list contract: %#v", brief)
 	}
 	stat := runCLIJSON[factile.StatResult](t, "stat", "/engineering/django", "--json")
+	if stat.Card.Type != "" {
+		t.Fatal("mount card has a type", stat.Card)
+	}
+	for _, card := range brief.Cards {
+		if card.Path == "/engineering" && card.Type != "" {
+			t.Fatal("folder card has a type", card)
+		}
+	}
+	doc := runCLIJSON[factile.StatResult](t, "stat", "/engineering/django/workflows/invoice-import", "--json")
+	if doc.Card.Type != "Workflow" {
+		t.Fatal(doc.Card)
+	}
 	if stat.Card.Path != "/engineering/django" || stat.Card.Title != "Django Product Docs" || stat.Card.WhenToUse != "Use when working on invoice import workflows or runbooks." || stat.Card.Writable == nil || !*stat.Card.Writable {
 		t.Fatalf("unexpected stat contract: %#v", stat)
 	}

@@ -2,6 +2,12 @@
 
 ## 2027-01-02
 
+- Documented [browser access to hosted Material files](architecture/overview.md) and the limits of local copies.
+
+- Documented [optional read-only Material tools in local MCP](guides/agents-and-mcp.md), workspace selection and the decoded file limit.
+
+- Documented [private Material capture](reference/commands.md) and [retrieving one exact file within a snapshot or channel](guides/reading-knowledge.md).
+
 - Documented the [Codex onboarding](guides/getting-started.md), private sign-in and [workspace-free discovery](reference/commands.md).
 
 ## 2027-01-01

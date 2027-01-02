@@ -48,7 +48,7 @@ func (r *Renderer) RenderSearch(w io.Writer, result factile.SearchResults) error
 		if item.Concept.Title != "" {
 			line += "  " + item.Concept.Title
 		}
-		if _, err := fmt.Fprintln(w, line); err != nil {
+		if _, err := fmt.Fprintln(w, line+typeLabel(item.Concept.Type)); err != nil {
 			return err
 		}
 		if err := renderReview(w, item.Concept.ReviewState); err != nil {

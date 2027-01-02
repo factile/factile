@@ -4,7 +4,7 @@ title: Root Layout v2 Command Reference
 description: Accepted command syntax for the explicit Factile workspace and bundle model.
 tags: [factile, cli, commands, reference]
 generated:
-  at: "2027-01-01T22:31:26.239549767Z"
+  at: "2027-01-01T23:57:13.884387371Z"
   by: factile/v0.14.0
 legacy_metadata:
   timestamp: "2026-07-27T00:00:00+02:00"
@@ -132,7 +132,8 @@ A lone `/path` reads a document first and lists only when no document exists at
 that path.
 
 Read-only knowledge commands and MCP can use `--okf-bundle` without a workspace.
-Other exceptions include `auth`, explicit-directory `publish`, `bundle find`, and
+Hosted `material` commands can run without a workspace. Other exceptions
+include `auth`, explicit-directory `publish`, `bundle find`, and
 `bundle inspect`. Missing workspace context returns `no_active_workspace`.
 
 ## Reader commands
@@ -332,6 +333,87 @@ with an `Idempotency-Key`. Failed validations report diagnostics and never
 promote a channel. `--dry-run` runs local preflight and archive hashing without
 uploading.
 
+## Private Materials
+
+Use `factile auth login` or the existing headless session. A Server with
+Materials support requires `factile.read` for retrieval. Stage and native
+acceptance require `factile.publish` and a capture grant for the private
+source. Hosted mounts remain read-only.
+
+```text
+factile material stage --source <uri> --channel <ref> --key <key>
+  --file <local-path> --filename <name> --file-format <format> [repeat]
+  [--id <material-id> --expected-version <version>]
+
+factile material accept <path> --source <uri> --channel <ref> --key <key>
+  --record <file|-> --expected-revision <revision|null> --expected-version <version|null>
+  [--move-from <old-path> [--keep-old]]
+
+factile material lookup <material-id>
+  [--source <uri>] [--ref <ref> | --revision <revision>] [--view <id>]
+
+factile material fetch <material-id> --material-version <version>
+  --file <name> --output <new-file>
+  [--source <uri>] [--ref <ref> | --revision <revision>] [--view <id>]
+```
+
+For example, stage a complete ordered set of two files.
+
+```bash
+factile material stage --source factile://example/reports --channel stable \
+  --key monthly-upload-1 --file ./data.csv --filename data.csv --file-format csv \
+  --file ./notes.txt --filename notes.txt --file-format text --json
+```
+
+Each group specifies the local input, exact retained name and authored
+format. The complete multipart request, including framing, must fit within
+32 MiB and contain 1–32 files. Staging returns `material_id` and
+`material_version`. Copy both into the [complete OKF record](../guides/concept-schemas.md)
+and describe the files in the same order. The submitting agent writes
+all the metadata and interpretation. Staging alone makes no files readable.
+
+**Git-managed source.** Submit the record through the normal Git review
+and sync workflow. Keep originals outside the repository. Native acceptance
+is disabled for this source.
+
+**Native source.** Supply the bundle-relative logical path with a leading
+slash and no `.md`. To create the first record on an empty channel, run
+
+```bash
+factile material accept /reports/monthly --source factile://example/reports \
+  --channel stable --key monthly-record-1 --record ./monthly.md \
+  --expected-revision null --expected-version null --json
+```
+
+The record must be complete UTF-8 OKF of at most 5 MiB. Use `--record -`
+for standard input. Always give the inspected source revision, using
+`null` only for an absent head. Use `--expected-version null` only for a
+new ID. For an existing channel, inspect the selected source revision
+after `factile refresh <mount-path>` using `factile mounts --json` or look
+up an existing ID on that channel. Use the source `revision` for acceptance.
+The `record_revision` identifies only the record.
+
+- To correct the record, reuse both accepted IDs and skip staging.
+- To replace files, stage the entire new set with `--id` and the inspected
+  `--expected-version`. Put the returned version in the record and supply
+  the previous version as the acceptance expectation.
+- To move, accept the complete record at a free destination with
+  `--move-from` and both inspected values. Preserve the file version.
+  `--keep-old` leaves a forwarding stub.
+
+Use a different key of 1–128 printable ASCII characters without spaces
+for each operation. Retry an identical request with the same key.
+If the source revision or file version changed, look up the record and
+reconcile the changes before resubmitting. Validation errors can identify
+a zero-based field such as `/files/1/format` in `error.details.field`.
+
+**Read and cite.** Lookup and acceptance return `source_uri`, `revision`,
+`path`, `record_revision`, `material_id` and `material_version`. Save these
+with the filename and any row or page number. See
+[reading a Material](../guides/reading-knowledge.md) for a retrieval example.
+The fetch receipt reports `material_id`, `material_version`, `file`,
+`output` and `bytes`. The original goes only to the selected new file.
+
 ## Skills and MCP
 
 ```text
@@ -360,8 +442,8 @@ focused diagnostics.
 | `1` | general failure or an unsuccessful doctor check |
 | `2` | invalid path syntax, unsupported command, or command usage |
 | `3` | validation or OKF parsing failure, including failed post-init health |
-| `4` | missing workspace, invalid bundle context, mount, path, concept, or wrong path kind |
-| `5` | existing destination, missing/stale revision, or missing/ambiguous patch match |
+| `4` | missing workspace, invalid bundle context, mount, path, concept, wrong path kind or unavailable Material file |
+| `5` | existing destination, missing/stale revision, stale file version, retry key conflict or missing/ambiguous patch match |
 | `6` | read-only, unsafe, unsupported, or unavailable source/revision |
 | `7` | partial failure |
 | `8` | lock timeout |

@@ -24,8 +24,9 @@ type Tool struct {
 }
 
 type Server struct {
-	workspace factile.Workspace
-	opts      Options
+	workspace     factile.Workspace
+	opts          Options
+	materialLimit int
 }
 
 const Instructions = "Use Factile for local and read-only Git OKF knowledge. For architecture, design, documentation, review, runbook, standards, policy, legal, compliance, or domain tasks, discover paths, retrieve focused context, then read specific concepts as needed. Do not edit knowledge unless explicitly asked."
@@ -168,6 +169,9 @@ func (s *Server) Tools() []Tool {
 			}, "path", "expected_revision", "reason")),
 		)
 	}
+	if s.materialLimit > 0 {
+		tools = append(tools, materialTools()...)
+	}
 	return tools
 }
 
@@ -286,9 +290,14 @@ type rpcError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
+func (e *rpcError) Error() string { return e.Message }
+
 func (s *Server) handle(ctx context.Context, req rpcRequest) rpcResponse {
 	result, err := s.dispatch(ctx, req)
 	if err != nil {
+		if failure, ok := err.(*rpcError); ok {
+			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: failure}
+		}
 		app := factile.NormalizeError(err)
 		if typed, ok := app.(*factile.AppError); ok {
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32000, Message: typed.Message, Data: map[string]any{"code": typed.Code, "details": typed.Details}}}
@@ -301,10 +310,17 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) rpcResponse {
 func (s *Server) dispatch(ctx context.Context, req rpcRequest) (any, error) {
 	switch req.Method {
 	case "initialize":
+		capabilities := map[string]any{"tools": map[string]any{}}
+		s.materialLimit = negotiateMaterials(req.Params)
+		if s.materialLimit > 0 {
+			capabilities["experimental"] = map[string]any{materialCapability: map[string]any{
+				"version": "1", "max_file_bytes": s.materialLimit,
+			}}
+		}
 		return map[string]any{
 			"protocolVersion": "2025-06-18",
 			"serverInfo":      map[string]any{"name": version.Name, "version": version.Current().Version},
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    capabilities,
 			"instructions":    Instructions,
 		}, nil
 	case "ping":
@@ -319,10 +335,19 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) (any, error) {
 		decoder := json.NewDecoder(strings.NewReader(string(req.Params)))
 		decoder.UseNumber()
 		if err := decoder.Decode(&params); err != nil {
+			if s.materialLimit > 0 && isMaterialTool(params.Name) {
+				return nil, materialFailure(factile.NewError("invalid_request", "Invalid Material arguments."))
+			}
 			return nil, err
 		}
 		started := time.Now()
 		value, err := s.callTool(ctx, params.Name, params.Arguments)
+		if isMaterialTool(params.Name) {
+			params.Arguments = nil // Never trace caller-supplied fields, including rejected ones.
+			if err != nil && s.materialLimit > 0 {
+				err = materialFailure(err)
+			}
+		}
 		code := 0
 		if err != nil {
 			code = 1
@@ -340,6 +365,9 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) (any, error) {
 }
 
 func (s *Server) callTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	if s.materialLimit > 0 && isMaterialTool(name) {
+		return s.callMaterial(ctx, name, args)
+	}
 	if name == "factile_read" || name == "factile_search" {
 		for _, key := range []string{"include_review", "stale", "changed_since_review"} {
 			if raw, present := args[key]; present {

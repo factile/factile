@@ -410,6 +410,8 @@ func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 		return runView(ctx, ws, args[1:], global, stdout)
 	case "auth":
 		return runAuth(ctx, args[1:], global, stdout, stderr)
+	case "material":
+		return runMaterial(ctx, ws, args[1:], global, stdin, stdout)
 	case "publish":
 		return runPublish(ctx, args, global, stdout)
 	case "skill":
@@ -2287,6 +2289,16 @@ func traceCLIArgs(args []string) (string, string, string) {
 
 func exitCode(code string) int {
 	switch code {
+	case "invalid_request":
+		return 2
+	case "association_mismatch":
+		return 3
+	case "material_unavailable":
+		return 4
+	case "material_version_mismatch":
+		return 5
+	case "authentication_unavailable":
+		return 6
 	case factile.ErrInvalidPath, factile.ErrUnsupportedCommand, factile.ErrInvalidPatch:
 		return 2
 	case factile.ErrValidationFailed, factile.ErrOKFParse, "okf_validation_failed", "secret_detected", "unsafe_symlink", "unsafe_archive_path", "unsupported_artifact", "invalid_visibility_transition", "revision_not_ready":

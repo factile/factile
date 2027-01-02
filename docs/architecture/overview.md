@@ -5,6 +5,9 @@ description: Current package boundaries and data flow for the local Factile CLI,
 tags: [factile, cli, architecture, workspace]
 legacy_metadata:
   timestamp: "2026-08-08T00:00:00+02:00"
+generated:
+  at: "2027-01-02T01:15:04.885476586Z"
+  by: factile/v0.14.0
 ---
 
 # Factile CLI Architecture
@@ -72,6 +75,22 @@ A reader call then:
 
 Readers never need to know whether the resolved source is root-bundle-local, a local
 mount, or a cached Git mount.
+
+## Browser access to Material files
+
+The local reader can display a Material and its file list from the OKF
+record alone. A local or Git copy has unconfirmed file availability.
+Only a hosted mount supplies `material_source` with the source, selected
+snapshot and path inside that source. The browser's record revision is
+the local content digest.
+
+The same-origin `POST /api/local/v1/reader/material-file` endpoint takes
+the workspace path, observed record and source revisions, optional view,
+Material ID, file version and filename. The bridge rereads the mounted
+record and checks its selection against the current workspace and a
+Server lookup. Server enforces access to the exact snapshot and file.
+Browsing does not download originals. A download returns one complete
+attachment without caching it in the workspace.
 
 ## Write flow
 

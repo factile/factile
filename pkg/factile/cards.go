@@ -91,6 +91,7 @@ func (w *LocalWorkspace) cardForPath(ctx context.Context, normalized string, inc
 		summary := summaryFromConcept(concept)
 		card = CardSummary{
 			Path:        summary.Path,
+			Type:        summary.Type,
 			Title:       summary.Title,
 			Description: summary.Description,
 			Tags:        summary.Tags,

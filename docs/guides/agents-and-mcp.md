@@ -6,7 +6,7 @@ tags: [factile, agents, codex, mcp, skills]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
 generated:
-  at: "2027-01-01T22:31:26.150449735Z"
+  at: "2027-01-02T00:42:58.338135027Z"
   by: factile/v0.14.0
 ---
 
@@ -163,6 +163,38 @@ it returns `no_active_workspace`. An explicit launch may use
 Use read-only mode unless the session has explicit authority to curate. MCP
 uses standard input/output as its protocol channel, so diagnostic prose must
 not be written there by wrappers.
+
+## Read-only Material tools
+
+Start `factile mcp serve --stdio --read-only` in the selected workspace.
+The twelve local Reader tools remain available. Listing, inspecting,
+searching and reading context use OKF records. They never download original
+files. Use the record type to distinguish a Material from a Guide.
+
+To request two additional tools, send this field in `initialize` params.
+
+```json
+{"capabilities":{"experimental":{"dev.factile/materials":{"version":"1","max_file_bytes":1048576}}}}
+```
+
+Check the same field in the response. The agreed limit for this session is
+the smaller of the client's positive integer and 1 MiB (1,048,576 decoded
+bytes). A missing, malformed or unsupported offer leaves discovery unchanged.
+
+- Call `factile_material_lookup` with `material_id` to get the source,
+  immutable revision, record path, record revision and exact Material version.
+- To retrieve one original, call `factile_material_fetch` with `material_id`,
+  `material_version` and the exact `file` name. The result includes those
+  three fields and the complete file as padded standard `bytes_base64`.
+  Above the limit, `material_too_large` returns no file or download link.
+  Use [CLI file retrieval](reading-knowledge.md) for larger files.
+
+Both calls may narrow the request with `source_uri` and at most one of
+`ref` or `revision`. Use a signed-in hosted connection and a source mounted
+in this workspace. Choose `source_uri` when multiple sources are available.
+A floating mount can supply authorized history. An explicit `ref` requests
+its current head. Project and reference snapshots remain pinned. Access is
+checked again for each transfer. The extension adds no write tools.
 
 ## Agent workflow
 

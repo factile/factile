@@ -101,6 +101,7 @@ type DocumentSummary struct {
 
 type CardSummary struct {
 	Path        string   `json:"path"`
+	Type        string   `json:"type,omitempty"`
 	Title       string   `json:"title,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Tags        []string `json:"tags,omitempty"`

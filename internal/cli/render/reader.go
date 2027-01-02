@@ -137,7 +137,7 @@ func (r *Renderer) renderDocumentSummaries(w io.Writer, documents []factile.Docu
 		return err
 	}
 	for _, document := range documents {
-		if _, err := fmt.Fprintln(w, "  "+summaryLine(document.Path, document.Title, document.Description)); err != nil {
+		if _, err := fmt.Fprintln(w, "  "+summaryLine(document.Path, document.Title, document.Description)+typeLabel(document.Type)); err != nil {
 			return err
 		}
 	}
@@ -149,7 +149,7 @@ func (r *Renderer) renderConceptSummaries(w io.Writer, concepts []factile.Concep
 		return err
 	}
 	for _, concept := range concepts {
-		if _, err := fmt.Fprintln(w, "  "+summaryLine(concept.Path, concept.Title, concept.Description)); err != nil {
+		if _, err := fmt.Fprintln(w, "  "+summaryLine(concept.Path, concept.Title, concept.Description)+typeLabel(concept.Type)); err != nil {
 			return err
 		}
 	}
@@ -197,6 +197,9 @@ func (r *Renderer) renderCard(w io.Writer, card factile.CardSummary) error {
 		return err
 	}
 	metadata := map[string]any{}
+	if card.Type != "" {
+		metadata["type"] = card.Type
+	}
 	if card.Title != "" {
 		metadata["title"] = card.Title
 	}
@@ -230,6 +233,13 @@ func (r *Renderer) path(value string) string {
 		return value
 	}
 	return r.styles.Heading.Render(value)
+}
+
+func typeLabel(kind string) string {
+	if kind == "" {
+		return ""
+	}
+	return "  [" + oneLine(kind) + "]"
 }
 
 func summaryLine(path string, title string, description string) string {

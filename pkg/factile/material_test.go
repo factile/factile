@@ -3,13 +3,66 @@ package factile_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/factile/factile/pkg/factile"
 	"github.com/factile/factile/pkg/publisher"
+	"github.com/factile/factile/pkg/remotesource"
 )
+
+func TestMaterialReferenceFreezesFloatingMount(t *testing.T) {
+	ctx := t.Context()
+	mock, server := newMockCloudServer(t)
+	t.Setenv("FACTILE_CONFIG_DIR", t.TempDir())
+	t.Setenv("FACTILE_TOKEN", mock.token)
+	t.Setenv("FACTILE_SERVER", server.URL)
+	// Offline reference discovery can resolve a cached public Guide. The
+	// subsequent online lookup must stay at that snapshot and hide the ID.
+	const source = "factile://public/open-guides"
+	var lookups atomic.Int32
+	server.Config.Handler.(*http.ServeMux).HandleFunc("/api/v1/materials/", func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
+		q := r.URL.Query()
+		if q.Get("source_uri") != source || q.Get("revision") != "sha256:cloudrev1" || q.Has("ref") || r.Header.Get("Factile-Material-Channel") != "" {
+			t.Error("reference widened beyond its resolved snapshot")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/materials/lookup" {
+			t.Error("hidden ID reached file transfer")
+		}
+		w.WriteHeader(404)
+		fmt.Fprint(w, `{"error":{"code":"source_not_found","message":"hidden"}}`)
+	})
+	root := t.TempDir()
+	writeRootConfig(t, root)
+	ws := factile.NewWorkspace(factile.WorkspaceOptions{WorkDir: root})
+	if _, err := ws.Mount(ctx, source, "/company", factile.MountOptions{Ref: "stable", RefSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := ws.ResolveReference(ctx, "#open-guides/standards/deploy?cloud=public/open-guides", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ref.Close()
+	session := ref.Workspace.NewReaderSession()
+	for _, rev := range []string{"", "sha256:cloudrev1", "sha256:cloudrev2"} {
+		lookup := remotesource.MaterialLookup{MaterialID: "mat_later", Revision: rev}
+		if _, err := session.LookupMaterial(ctx, lookup, ""); factile.ErrorCode(err) != factile.ErrSourceNotFound {
+			t.Fatal(err)
+		}
+		req := remotesource.MaterialFetch{MaterialLookup: lookup, MaterialVersion: "ver_new", File: "data"}
+		if _, err := session.FetchMaterial(ctx, req, ""); factile.ErrorCode(err) != factile.ErrSourceNotFound {
+			t.Fatal(err)
+		}
+	}
+	if lookups.Load() != 6 {
+		t.Error("each read must check the pin")
+	}
+}
 
 const sampleRecord = `---
 type: Material
@@ -189,6 +242,34 @@ func TestMaterialMoveAndLegacyPointers(t *testing.T) {
 	if err != nil || read.Concept.Frontmatter["type"] != "Forwarding Stub" || read.Concept.Frontmatter["material_id"] != nil {
 		t.Fatal(read, err)
 	}
+	checkCards := func() {
+		t.Helper()
+		brief, err := w.List(ctx, "/", factile.ListOptions{Brief: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		types := map[string]string{}
+		for _, card := range brief.Cards {
+			types[card.Path] = card.Type
+			stat, err := w.Stat(ctx, card.Path, factile.StatOptions{})
+			if err != nil || stat.Card.Type != card.Type {
+				t.Fatal(stat, err)
+			}
+		}
+		if types["/old"] != "Forwarding Stub" || types["/new name"] != "Material" {
+			t.Fatal(types)
+		}
+		search, err := w.Search(ctx, "/", "Measurements", factile.SearchOptions{})
+		if err != nil || len(search.Results) != 2 {
+			t.Fatal(search, err)
+		}
+		for _, hit := range search.Results {
+			if hit.Concept.Type != types[hit.Concept.Path] {
+				t.Fatal(hit)
+			}
+		}
+	}
+	checkCards()
 	validate := func(submit bool) factile.ValidationResult {
 		r, err := w.Validate(ctx, "/old", factile.ValidateOptions{MaterialSubmission: submit})
 		if err != nil {
@@ -212,6 +293,7 @@ generated: {by: 'process:factile-server', at: '2024-02-29T00:00:00Z'}
 Moved to [/new name](/new name).
 `
 	mustWriteWorkspace(t, old, legacy)
+	checkCards()
 	raw, err := w.Read(ctx, "/old", factile.ReadOptions{})
 	if err != nil || raw.Concept.Frontmatter["type"] != "Material" {
 		t.Fatal(raw, err)
@@ -240,5 +322,87 @@ Moved to [/new name](/new name).
 	mustWriteWorkspace(t, old, strings.ReplaceAll(legacy, "/new name", "/old"))
 	if r := validate(false); r.Valid || r.Materials["/old"].Field != "/replaced_by" {
 		t.Fatal(r)
+	}
+}
+
+func TestMaterialBrowserBindsMountedRecord(t *testing.T) {
+	ctx := t.Context()
+	mock, server := newMockCloudServer(t)
+	t.Setenv("FACTILE_CONFIG_DIR", t.TempDir())
+	t.Setenv("FACTILE_TOKEN", mock.token)
+	t.Setenv("FACTILE_SERVER", server.URL)
+	const source = "factile://acme/standards"
+	const rev = "sha256:cloudrev1"
+	const path = "/standards/deploy"
+	mock.revisions[rev][path].Frontmatter["type"] = "Material"
+	mock.revisions[rev][path].Frontmatter["material_id"] = "mat_example"
+	mock.revisions[rev][path].Frontmatter["material_version"] = "ver_a"
+	mock.revisions[rev][path].Frontmatter["files"] = []any{map[string]any{"file": "One.txt", "format": "text"}}
+	var lookups, files atomic.Int32
+	server.Config.Handler.(*http.ServeMux).HandleFunc("/api/v1/materials/", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("source_uri") != source || q.Get("revision") != rev || q.Get("material_id") != "mat_example" || q.Has("ref") || r.Header.Get("Factile-Material-Channel") != "" {
+			t.Error("expected only the selected pin")
+		}
+		if r.URL.Path == "/api/v1/materials/lookup" {
+			lookups.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"material_id":"mat_example","material_version":"ver_a","revision":"sha256:cloudrev1","source_uri":"factile://acme/standards","path":"/standards/deploy","record_revision":"server:1"}`)
+			return
+		}
+		if q.Get("file") != "One.txt" || q.Get("material_version") != "ver_a" {
+			t.Error("wrong file")
+		}
+		files.Add(1)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		fmt.Fprint(w, "data")
+	})
+	root := t.TempDir()
+	writeRootConfig(t, root)
+	mustWriteWorkspace(t, filepath.Join(root, "local.md"), strings.Replace(sampleRecord, "tags:", "source_uri: factile://acme/standards\nrevision: sha256:cloudrev1\ntags:", 1))
+	w := factile.NewWorkspace(factile.WorkspaceOptions{WorkDir: root})
+	if _, err := w.Mount(ctx, source, "/pinned", factile.MountOptions{Revision: rev, RevisionSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Mount(ctx, source, "/other", factile.MountOptions{Ref: "stable", RefSet: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := w.Read(ctx, "/pinned"+path, factile.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := got.Concept.MaterialSource()
+	if origin == nil || origin.Path != path || origin.Revision != rev || origin.SourceURI != source {
+		t.Fatal(origin)
+	}
+	pointer := got.Concept
+	pointer.Frontmatter = map[string]any{"type": "Material", "status": "deprecated", "replaced_by": "/next"}
+	if pointer.MaterialSource() != nil {
+		t.Fatal("legacy forwarding pointer acquired Material source")
+	}
+	local, err := w.Read(ctx, "/local", factile.ReadOptions{})
+	if err != nil || local.Concept.MaterialSource() != nil {
+		t.Fatal("local record acquired authority", err)
+	}
+	input := factile.MaterialFileInput{Path: got.Concept.Path, RecordRevision: got.Concept.Revision, SourceRevision: rev, MaterialID: "mat_example", MaterialVersion: "ver_a", File: "One.txt"}
+	for _, mutate := range []func(*factile.MaterialFileInput){
+		func(i *factile.MaterialFileInput) { i.Path = "/local"; i.RecordRevision = local.Concept.Revision },
+		func(i *factile.MaterialFileInput) { i.SourceRevision = "sha256:cloudrev2" },
+		func(i *factile.MaterialFileInput) { i.RecordRevision = "stale" },
+		func(i *factile.MaterialFileInput) { i.MaterialVersion = "ver_other" },
+		func(i *factile.MaterialFileInput) { i.View = "unknown" },
+	} {
+		bad := input
+		mutate(&bad)
+		if _, err := w.FetchRecordFile(ctx, bad); err == nil {
+			t.Fatal("accepted invalid selector")
+		}
+	}
+	if lookups.Load() != 0 || files.Load() != 0 {
+		t.Fatal("implicit request")
+	}
+	data, err := w.FetchRecordFile(ctx, input)
+	if err != nil || string(data) != "data" || files.Load() != 1 || lookups.Load() != 1 {
+		t.Fatalf("file %q, %v", data, err)
 	}
 }

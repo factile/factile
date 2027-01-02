@@ -3,6 +3,7 @@ package uibridge
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -142,13 +143,15 @@ func newHandler(ws curatorWorkspace, opts Options, tasks *taskTracker) http.Hand
 	mux := http.NewServeMux()
 	drafts, supportsDrafts := ws.(draftWorkspace)
 	mux.HandleFunc(APIPrefix+"/health", healthHandler(opts))
-	mux.HandleFunc(APIPrefix+"/capabilities", capabilitiesHandler(opts, opts.Curator && supportsDrafts, tasks))
+	materials, supportsMaterials := ws.(materialWorkspace)
+	mux.HandleFunc(APIPrefix+"/capabilities", capabilitiesHandler(opts, opts.Curator && supportsDrafts, supportsMaterials, tasks))
 	mux.HandleFunc(APIPrefix+"/source", sourceHandler(ws, opts))
 	mux.HandleFunc(APIPrefix+"/views", viewsHandler(ws))
 	mux.HandleFunc(APIPrefix+"/view", viewHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/list", listHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/stat", statHandler(ws))
 	mux.HandleFunc(APIPrefix+"/reader/read", readHandler(ws))
+	mux.HandleFunc(APIPrefix+"/reader/material-file", materialFileHandler(materials))
 	mux.HandleFunc(APIPrefix+"/reader/links", func(w http.ResponseWriter, r *http.Request) {
 		if !requireGet(w, r) {
 			return
@@ -250,7 +253,7 @@ func healthHandler(opts Options) http.HandlerFunc {
 	}
 }
 
-func capabilitiesHandler(opts Options, drafts bool, tasks *taskTracker) http.HandlerFunc {
+func capabilitiesHandler(opts Options, drafts, materials bool, tasks *taskTracker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !requireGet(w, r) {
 			return
@@ -268,6 +271,7 @@ func capabilitiesHandler(opts Options, drafts bool, tasks *taskTracker) http.Han
 				"validate":        true,
 				"views":           true,
 				"source_metadata": true,
+				"material_file":   materials,
 			},
 			"writer": map[string]bool{
 				"create":         opts.Curator,
@@ -614,7 +618,55 @@ func readHandler(ws readerWorkspace) http.HandlerFunc {
 			writeError(w, errorStatus(err), err)
 			return
 		}
-		writeJSON(w, result)
+		writeJSON(w, struct {
+			factile.ConceptResult
+			MaterialSource *factile.MaterialSource `json:"material_source,omitempty"`
+		}{result, result.Concept.MaterialSource()})
+	}
+}
+
+type materialWorkspace interface {
+	FetchRecordFile(context.Context, factile.MaterialFileInput) ([]byte, error)
+}
+
+func materialFileHandler(ws materialWorkspace) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requirePost(w, r) {
+			return
+		}
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil || (host != "127.0.0.1" && host != "localhost") || r.Header.Get("Origin") != "http://"+r.Host {
+			writeError(w, http.StatusForbidden, factile.NewError(factile.ErrPermissionDenied, "Use the local reader."))
+			return
+		}
+		if ws == nil {
+			unsupportedOperationHandler("material-file")(w, r)
+			return
+		}
+		var input factile.MaterialFileInput
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		decoder.DisallowUnknownFields()
+		if r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/json" ||
+			decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
+			writeError(w, http.StatusBadRequest, factile.NewError(factile.ErrValidationFailed, "Invalid file selection."))
+			return
+		}
+		data, err := ws.FetchRecordFile(r.Context(), input)
+		if err != nil {
+			status := http.StatusNotFound
+			switch factile.ErrorCode(factile.NormalizeError(err)) {
+			case factile.ErrAuthRequired, factile.ErrPermissionDenied, factile.ErrEntitlementDenied:
+				status = http.StatusForbidden
+			}
+			writeError(w, status, factile.NewError("material_unavailable", "Original unavailable."))
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		_, _ = w.Write(data)
 	}
 }
 
@@ -1133,14 +1185,16 @@ func errorStatus(err error) int {
 	switch factile.ErrorCode(factile.NormalizeError(err)) {
 	case factile.ErrInvalidPath, factile.ErrInvalidPatch:
 		return http.StatusBadRequest
-	case factile.ErrNoActiveWorkspace, factile.ErrInvalidWorkspace, factile.ErrInvalidBundle,
+	case factile.ErrNoActiveWorkspace, factile.ErrInvalidWorkspace, factile.ErrInvalidBundle, factile.ErrSourceNotFound,
 		factile.ErrConceptNotFound, factile.ErrMountNotFound, factile.ErrPathIsNotConcept, factile.ErrPathIsNotBundle:
 		return http.StatusNotFound
 	case factile.ErrConceptAlreadyExist, factile.ErrRevisionMismatch:
 		return http.StatusConflict
 	case factile.ErrRevisionRequired:
 		return http.StatusBadRequest
-	case factile.ErrSourceReadOnly:
+	case factile.ErrAuthRequired:
+		return http.StatusUnauthorized
+	case factile.ErrSourceReadOnly, factile.ErrPermissionDenied, factile.ErrEntitlementDenied:
 		return http.StatusForbidden
 	case factile.ErrUnsupportedSource, factile.ErrUnsupportedCommand:
 		return http.StatusBadRequest
