@@ -158,6 +158,31 @@ func (c *Cache) ResolveProject(ctx context.Context, ref vfs.ProjectReference, in
 	return result, err
 }
 
+// ConflictsWithProject only vetoes local substitutes. Cache state never grants
+// access, establishes requirements or supplies content for a disconnected project.
+func (c *Cache) ConflictsWithProject(conflict func(string) bool) bool {
+	dirs, err := os.ReadDir(c.base)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		state, found, err := c.loadState(Entry{StatePath: filepath.Join(c.base, dir.Name(), "state.json")})
+		if err != nil {
+			return true
+		}
+		if found && state.ProjectInventory != "" {
+			mount, err := vfs.ValidateMountPath(state.MountPath)
+			if err != nil || conflict(mount) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *Cache) entryPaths(mountPath, source string) (Entry, error) {
 	normalized, err := vfs.ValidateMountPath(mountPath)
 	if err != nil {

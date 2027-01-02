@@ -86,9 +86,10 @@ type ActiveToken struct {
 
 // LoginOptions configures factile auth login.
 type LoginOptions struct {
-	Server            string
-	Org               string
-	DeferOrganization bool // Setup has no project context to choose between memberships.
+	Server              string
+	Org                 string
+	DeferOrganization   bool // Onboarding checks membership without changing the saved default.
+	ExpectedPrincipalID string
 }
 
 // LoginResult is the safe, secret-free output of factile auth login.
@@ -110,14 +111,15 @@ type LoginResult struct {
 
 // StatusOptions configures factile auth status.
 type StatusOptions struct {
-	Server  string
-	Offline bool
+	Server   string
+	Offline  bool
+	Unscoped bool // Inspect all memberships independently of the stored organization.
 }
 
 // StatusResult is the safe, secret-free output of factile auth status.
 type StatusResult struct {
 	Authenticated    bool                  `json:"authenticated"`
-	State            string                `json:"state"` // "authenticated", "logged_out", "expired", "revoked", "unreachable"
+	State            string                `json:"state"` // "authenticated", "logged_out", "expired", "revoked", "unreachable", "permission_denied"
 	Source           string                `json:"source,omitempty"`
 	Server           string                `json:"server"`
 	Issuer           string                `json:"issuer,omitempty"`
@@ -478,17 +480,40 @@ func (c *Client) Login(ctx context.Context, opts LoginOptions, onPrompt func(Dev
 	if onPrompt != nil {
 		onPrompt(deviceAuth)
 	}
+	if ctx.Err() != nil {
+		return LoginResult{}, &Error{Code: "auth_cancelled", Message: "Login cancelled before approval."}
+	}
 	tok, err := c.PollDeviceToken(ctx, cfg, deviceAuth)
 	if err != nil {
 		return LoginResult{}, err
 	}
+	saved := false
+	defer func() {
+		if !saved {
+			c.revokeUnsavedGrant(ctx, cfg, tok)
+		}
+	}()
 
 	principal, err := c.FetchPrincipal(ctx, server, tok.AccessToken, "")
 	if err != nil {
 		return LoginResult{}, err
 	}
 	var selectedOrg OrganizationSummary
-	if !opts.DeferOrganization || opts.Org != "" || len(principal.Organizations) <= 1 {
+	if opts.DeferOrganization {
+		if _, err := principal.checkAccount(opts.ExpectedPrincipalID, opts.Org, ""); err != nil {
+			return LoginResult{}, err
+		}
+		previous, exists, err := c.Store.Load(server)
+		if err != nil {
+			return LoginResult{}, err
+		}
+		if exists {
+			if previous.PrincipalID != principal.PrincipalID {
+				return LoginResult{}, &Error{Code: "account_mismatch", Message: "The signed-in account differs from the saved account."}
+			}
+			selectedOrg = OrganizationSummary{OrganizationID: previous.OrganizationID, Slug: previous.OrganizationSlug, Name: previous.OrganizationName}
+		}
+	} else {
 		selectedOrg, err = selectOrganization(principal, opts.Org)
 		if err != nil {
 			return LoginResult{}, err
@@ -522,10 +547,12 @@ func (c *Client) Login(ctx context.Context, opts LoginOptions, onPrompt func(Dev
 		OrganizationSlug:   selectedOrg.Slug,
 		OrganizationName:   selectedOrg.Name,
 		UpdatedAt:          c.now(),
+		keepDefault:        opts.DeferOrganization,
 	}
 	if err := c.Store.Save(cred); err != nil {
 		return LoginResult{}, err
 	}
+	saved = true
 
 	return LoginResult{
 		Server:           cred.Server,
@@ -618,15 +645,20 @@ func (c *Client) EnsureToken(ctx context.Context, server string) (ActiveToken, e
 	if !ok || (cred.AccessToken == "" && cred.RefreshToken == "") {
 		return ActiveToken{}, &Error{
 			Code:    "auth_required",
-			Message: fmt.Sprintf("Authentication required for %s. Run 'factile auth login' to sign in.", normalized),
+			Message: fmt.Sprintf("Authentication required for %s. See 'factile auth login --help' for private sign-in options.", normalized),
 		}
 	}
-	needsRefresh := cred.AccessToken == "" || (!cred.ExpiresAt.IsZero() && !c.now().Add(refreshSkewWindow).Before(cred.ExpiresAt))
+	// Without a refresh token the existing session is still usable until expiry.
+	deadline := c.now()
+	if cred.RefreshToken != "" {
+		deadline = deadline.Add(refreshSkewWindow)
+	}
+	needsRefresh := cred.AccessToken == "" || (!cred.ExpiresAt.IsZero() && !deadline.Before(cred.ExpiresAt))
 	if needsRefresh {
 		if cred.RefreshToken == "" {
 			return ActiveToken{}, &Error{
 				Code:    "auth_required",
-				Message: fmt.Sprintf("Stored session for %s has expired. Run 'factile auth login' to sign in again.", normalized),
+				Message: fmt.Sprintf("Stored session for %s has expired. See 'factile auth login --help' for private sign-in options.", normalized),
 			}
 		}
 		updated, refreshErr := c.refreshCredential(ctx, cred)
@@ -678,7 +710,7 @@ func (c *Client) ForceRefreshFor(ctx context.Context, server string, expected *A
 	if !ok || cred.RefreshToken == "" {
 		return ActiveToken{}, &Error{
 			Code:    "auth_required",
-			Message: fmt.Sprintf("Session for %s expired or was revoked. Run 'factile auth login' to sign in again.", normalized),
+			Message: fmt.Sprintf("Session for %s expired or was revoked. See 'factile auth login --help' for private sign-in options.", normalized),
 		}
 	}
 	updated, err := c.refreshCredential(ctx, cred)
@@ -721,7 +753,7 @@ func (c *Client) refreshCredential(ctx context.Context, cred StoredCredential) (
 	if cred.TokenEndpoint == "" || cred.ClientID == "" || cred.Resource == "" {
 		return StoredCredential{}, &Error{
 			Code:    "auth_required",
-			Message: "Stored session metadata is incomplete. Run 'factile auth login' to sign in again.",
+			Message: "Stored session metadata is incomplete. See 'factile auth login --help' for private sign-in options.",
 		}
 	}
 	form := url.Values{
@@ -749,7 +781,7 @@ func (c *Client) refreshCredential(ctx context.Context, cred StoredCredential) (
 		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized {
 			return StoredCredential{}, &Error{
 				Code:    "auth_required",
-				Message: fmt.Sprintf("Session for %s expired or was revoked. Run 'factile auth login' to sign in again.", cred.Server),
+				Message: fmt.Sprintf("Session for %s expired or was revoked. See 'factile auth login --help' for private sign-in options.", cred.Server),
 			}
 		}
 		return StoredCredential{}, parseOAuthError(resp.StatusCode, body, "Token refresh failed.")
@@ -769,6 +801,7 @@ func (c *Client) refreshCredential(ctx context.Context, cred StoredCredential) (
 		cred.Scopes = scopes
 	}
 	cred.UpdatedAt = c.now()
+	cred.keepDefault = true
 	if err := c.Store.Save(cred); err != nil {
 		return StoredCredential{}, err
 	}
@@ -802,11 +835,17 @@ func (c *Client) Status(ctx context.Context, opts StatusOptions) (StatusResult, 
 				res.Message = "FACTILE_TOKEN was rejected by the server."
 				return res, nil
 			}
-			res.State = "unreachable"
-			res.Message = err.Error()
-			return res, nil
+			return failedStatus(res, err), nil
+		}
+		pin := res.OrganizationID
+		if opts.Unscoped && pin == "" {
+			// A provider default is not an explicit environment selection.
+			principal.OrganizationID = ""
 		}
 		applyPrincipalToStatus(&res, principal)
+		if pin != "" && principal.Kind == "human" && (res.OrganizationID != pin || res.OrganizationSlug == "") {
+			return StatusResult{}, &Error{Code: "organization_unavailable", Message: "FACTILE_ORGANIZATION_ID does not match a current membership."}
+		}
 		return res, nil
 	}
 
@@ -814,13 +853,16 @@ func (c *Client) Status(ctx context.Context, opts StatusOptions) (StatusResult, 
 	if err != nil {
 		return StatusResult{}, err
 	}
+	if ok && opts.Unscoped && strings.TrimSpace(cred.PrincipalID) == "" {
+		return StatusResult{}, &Error{Code: "account_mismatch", Message: "The saved session has no account ID."}
+	}
 	if !ok || (cred.AccessToken == "" && cred.RefreshToken == "") {
 		return StatusResult{
 			Authenticated: false,
 			State:         "logged_out",
 			Server:        server,
 			Storage:       c.Store.Backend(),
-			Message:       "Not signed in. Run 'factile auth login' to authenticate.",
+			Message:       "Not signed in. In Codex use 'factile auth login --agent --json'. See 'factile auth login --help' for other options.",
 		}, nil
 	}
 
@@ -841,12 +883,13 @@ func (c *Client) Status(ctx context.Context, opts StatusOptions) (StatusResult, 
 		ExpiresAt:        formatOptionalTime(cred.ExpiresAt),
 		Storage:          c.Store.Backend(),
 	}
+	if !cred.ExpiresAt.IsZero() && !c.now().Before(cred.ExpiresAt) && cred.RefreshToken == "" {
+		res.Authenticated = false
+		res.State = "expired"
+		res.Message = "Stored access token has expired. See 'factile auth login --help' for private sign-in options."
+		return res, nil
+	}
 	if opts.Offline {
-		if !cred.ExpiresAt.IsZero() && !c.now().Before(cred.ExpiresAt) && cred.RefreshToken == "" {
-			res.Authenticated = false
-			res.State = "expired"
-			res.Message = "Stored access token has expired. Run 'factile auth login'."
-		}
 		return res, nil
 	}
 
@@ -859,17 +902,19 @@ func (c *Client) Status(ctx context.Context, opts StatusOptions) (StatusResult, 
 			res.Message = authErr.Message
 			return res, nil
 		}
-		res.State = "unreachable"
-		res.Message = err.Error()
-		return res, nil
+		return failedStatus(res, err), nil
 	}
-	principal, err := c.FetchPrincipal(ctx, server, tok.AccessToken, tok.OrganizationID)
+	org := tok.OrganizationID
+	if opts.Unscoped {
+		org = ""
+	}
+	principal, err := c.FetchPrincipal(ctx, server, tok.AccessToken, org)
 	if err != nil {
 		var authErr *Error
 		if errors.As(err, &authErr) && authErr.Code == "auth_required" && !tok.Refreshed {
-			if refreshed, refreshErr := c.ForceRefresh(ctx, server); refreshErr == nil {
+			if refreshed, refreshErr := c.ForceRefreshFor(ctx, server, &tok); refreshErr == nil {
 				tok = refreshed
-				principal, err = c.FetchPrincipal(ctx, server, tok.AccessToken, tok.OrganizationID)
+				principal, err = c.FetchPrincipal(ctx, server, tok.AccessToken, org)
 			} else {
 				err = refreshErr
 			}
@@ -878,21 +923,37 @@ func (c *Client) Status(ctx context.Context, opts StatusOptions) (StatusResult, 
 			if errors.As(err, &authErr) && authErr.Code == "auth_required" {
 				res.Authenticated = false
 				res.State = "revoked"
-				res.Message = fmt.Sprintf("Session for %s expired or was revoked. Run 'factile auth login' to sign in again.", server)
+				res.Message = fmt.Sprintf("Session for %s expired or was revoked. See 'factile auth login --help' for private sign-in options.", server)
 				return res, nil
 			}
-			res.State = "unreachable"
-			res.Message = err.Error()
-			return res, nil
+			return failedStatus(res, err), nil
 		}
 	}
 	// Reload latest stored metadata in case refresh updated ExpiresAt.
-	if latest, loaded, _ := c.Store.Load(server); loaded {
-		res.ExpiresAt = formatOptionalTime(latest.ExpiresAt)
-		res.Scopes = latest.Scopes
+	latest, loaded, err := c.Store.Load(server)
+	if err != nil {
+		return StatusResult{}, err
 	}
+	if !loaded || latest.AccessToken != tok.AccessToken || latest.PrincipalID != cred.PrincipalID ||
+		(cred.PrincipalID != "" && cred.PrincipalID != principal.PrincipalID) {
+		return StatusResult{}, &Error{Code: "account_mismatch", Message: "The active account changed during verification."}
+	}
+	res.ExpiresAt = formatOptionalTime(latest.ExpiresAt)
+	res.Scopes = latest.Scopes
 	applyPrincipalToStatus(&res, principal)
 	return res, nil
+}
+
+func failedStatus(res StatusResult, err error) StatusResult {
+	res.Authenticated = false
+	res.State = "unreachable"
+	res.Message = "Could not verify access with the Factile server."
+	var failure *Error
+	if errors.As(err, &failure) && failure.Code == "permission_denied" {
+		res.State = "permission_denied"
+		res.Message = "Permission to verify this account was denied."
+	}
+	return res
 }
 
 // Logout revokes the token server-side when possible and deletes local stored credentials.
@@ -938,6 +999,32 @@ func (c *Client) Logout(ctx context.Context, opts LogoutOptions) (LogoutResult, 
 	return result, nil
 }
 
+// Discard only a newly issued grant. A failed save might still have written
+// the credential, and a provider might have returned a token already in use.
+func (c *Client) revokeUnsavedGrant(ctx context.Context, cfg CLIConfig, tok tokenResponse) {
+	if cfg.RevocationEndpoint == "" {
+		return
+	}
+	current, exists, err := c.Store.Load(cfg.Server)
+	if err != nil {
+		return
+	}
+	if exists {
+		for _, saved := range []string{current.AccessToken, current.RefreshToken} {
+			if saved != "" && (saved == tok.AccessToken || saved == tok.RefreshToken) {
+				return
+			}
+		}
+	}
+	token := tok.RefreshToken
+	if token == "" {
+		token = tok.AccessToken
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = c.revokeToken(ctx, cfg.RevocationEndpoint, cfg.ClientID, token)
+}
+
 func (c *Client) revokeToken(ctx context.Context, endpoint, clientID, token string) error {
 	form := url.Values{
 		"client_id": {clientID},
@@ -958,6 +1045,49 @@ func (c *Client) revokeToken(ctx context.Context, endpoint, clientID, token stri
 		return nil
 	}
 	return fmt.Errorf("revocation returned HTTP %d", resp.StatusCode)
+}
+
+// With no slug or pin the caller resolves ambiguity from the returned memberships.
+func (p PrincipalInfo) checkAccount(expectedID, slug, pin string) (OrganizationSummary, error) {
+	if p.Kind != "human" || strings.TrimSpace(p.PrincipalID) == "" || (expectedID != "" && p.PrincipalID != expectedID) {
+		return OrganizationSummary{}, &Error{Code: "account_mismatch", Message: "The intended human account could not be verified."}
+	}
+	var match OrganizationSummary
+	unavailable := &Error{Code: "organization_unavailable", Message: "Could not verify active membership in the intended organization."}
+	for _, org := range p.Organizations {
+		if org.OrganizationID == "" || org.Slug == "" {
+			return OrganizationSummary{}, unavailable
+		}
+		if (pin != "" && org.OrganizationID != pin) || (slug != "" && org.Slug != slug) {
+			continue
+		}
+		if pin == "" && slug == "" && len(p.Organizations) > 1 {
+			continue
+		}
+		if match.OrganizationID != "" {
+			return OrganizationSummary{}, unavailable
+		}
+		match = org
+	}
+	if len(p.Organizations) == 0 || ((slug != "" || pin != "") && match.OrganizationID == "") {
+		return OrganizationSummary{}, unavailable
+	}
+	return match, nil
+}
+
+// CheckAccount honors a pinned environment selection, but not a stored default.
+func (s *StatusResult) CheckAccount(expectedID, slug string) error {
+	p := PrincipalInfo{Kind: s.PrincipalKind, PrincipalID: s.PrincipalID, Organizations: s.Organizations}
+	var pin string
+	if s.Source == "env" {
+		pin = s.OrganizationID
+	}
+	org, err := p.checkAccount(expectedID, slug, pin)
+	if err != nil {
+		return err
+	}
+	s.OrganizationID, s.OrganizationSlug, s.OrganizationName = org.OrganizationID, org.Slug, org.Name
+	return nil
 }
 
 func selectOrganization(principal PrincipalInfo, requested string) (OrganizationSummary, error) {
@@ -1003,18 +1133,10 @@ func selectOrganization(principal PrincipalInfo, requested string) (Organization
 }
 
 func applyPrincipalToStatus(res *StatusResult, principal PrincipalInfo) {
-	if principal.PrincipalID != "" {
-		res.PrincipalID = principal.PrincipalID
-	}
-	if principal.Kind != "" {
-		res.PrincipalKind = principal.Kind
-	}
-	if principal.PrimaryEmail != "" {
-		res.Email = principal.PrimaryEmail
-	}
-	if principal.DisplayName != "" {
-		res.DisplayName = principal.DisplayName
-	}
+	res.PrincipalID = principal.PrincipalID
+	res.PrincipalKind = principal.Kind
+	res.Email = principal.PrimaryEmail
+	res.DisplayName = principal.DisplayName
 	if principal.OrganizationID != "" {
 		res.OrganizationID = principal.OrganizationID
 	}
@@ -1066,6 +1188,9 @@ func extractOAuthErrorCode(body []byte) string {
 }
 
 func parseOAuthError(status int, body []byte, fallback string) error {
+	if status >= http.StatusInternalServerError || status == http.StatusTooManyRequests {
+		return &Error{Code: "remote_source_unavailable", Message: "The authorization service is unavailable."}
+	}
 	var parsed struct {
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`

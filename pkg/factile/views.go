@@ -130,12 +130,12 @@ func (w *LocalWorkspace) scopeForView(ctx context.Context, inputPath string, vie
 	}
 	normalized, selectedPaths, err := w.selectedViewPaths(inputPath, viewID)
 	if err == nil {
-		w, err = w.forProject(ctx, normalized)
+		w, err = w.projectOperation(ctx, normalized, projectOptions{view: selectedPaths})
 	}
 	if err != nil {
 		return scopedSet{}, err
 	}
-	scoped := scopedSet{Path: normalized}
+	scoped := scopedSet{Path: normalized, workspace: w}
 	seen := map[string]bool{}
 	for _, selected := range selectedPaths {
 		scoped.Paths = append(scoped.Paths, selected)
@@ -177,7 +177,8 @@ func (w *LocalWorkspace) selectedViewPaths(inputPath string, viewID string) (str
 	if !ok {
 		return "", nil, viewNotFound(viewID)
 	}
-	var selected []string
+	// Keep an empty intersection distinct from a command without a view.
+	selected := []string{}
 	for _, viewPath := range view.Paths {
 		selection, ok, err := intersectViewPath(normalized, viewPath)
 		if err != nil {

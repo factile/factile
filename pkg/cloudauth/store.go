@@ -40,6 +40,9 @@ type StoredCredential struct {
 	OrganizationSlug   string    `json:"organization_slug,omitempty"`
 	OrganizationName   string    `json:"organization_name,omitempty"`
 	UpdatedAt          time.Time `json:"updated_at,omitempty"`
+
+	// This write policy is never serialized. Only explicit login switches servers.
+	keepDefault bool
 }
 
 // Store persists user-scoped CLI credentials outside any Factile workspace.
@@ -158,7 +161,9 @@ func (s *FileStore) Save(cred StoredCredential) error {
 		data.Credentials = map[string]StoredCredential{}
 	}
 	data.Version = 1
-	data.DefaultServer = normalized
+	if !cred.keepDefault || data.DefaultServer == "" {
+		data.DefaultServer = normalized
+	}
 	data.Credentials[normalized] = cred
 	return s.writeFile(data)
 }
@@ -302,6 +307,16 @@ func (k *KeychainStore) Save(cred StoredCredential) error {
 		return err
 	}
 	cred.Server = normalized
+	defaultServer := normalized
+	if cred.keepDefault {
+		previous, err := k.DefaultServer()
+		if err != nil {
+			return err
+		}
+		if previous != "" {
+			defaultServer = previous
+		}
+	}
 	encoded, err := json.Marshal(cred)
 	if err != nil {
 		return err
@@ -310,7 +325,7 @@ func (k *KeychainStore) Save(cred StoredCredential) error {
 		// Remove any stale plaintext fallback copy for this server.
 		_, _ = k.fallback.Delete(normalized)
 		if err := ensurePrivateDir(k.configDir); err == nil {
-			meta, _ := json.MarshalIndent(configMetaFile{Version: 1, DefaultServer: normalized}, "", "  ")
+			meta, _ := json.MarshalIndent(configMetaFile{Version: 1, DefaultServer: defaultServer}, "", "  ")
 			_ = atomicfile.Write(k.metaPath(), append(meta, '\n'), 0o600)
 		}
 		return nil

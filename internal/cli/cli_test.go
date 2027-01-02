@@ -246,7 +246,7 @@ func TestCLISubcommandHelp(t *testing.T) {
 		want string
 	}{
 		{name: "list", args: []string{"list", "--help"}, want: "factile list [path] [--brief] [--view <id>]"},
-		{name: "status", args: []string{"status", "--help"}, want: "factile status"},
+		{name: "status", args: []string{"status", "--help"}, want: "factile status\nInspect local changes, revision checks and selected sources. Project access does not establish freshness or coverage for a task.\nWhen Cloud is unavailable, project_check.scope is local and required access is unknown."},
 		{name: "search", args: []string{"search", "--help"}, want: "factile search <path> <query> [--view <id>] [--include-review] [--evaluated-at <datetime>] [--status <draft|stable|deprecated>] [--review-tier <tier>] [--stale <true|false>] [--changed-since-review <true|false>]"},
 		{name: "mkdir", args: []string{"mkdir", "--help"}, want: "factile mkdir <path> [--title <title>] [--log] [--overview] [--bundle]"},
 		{name: "create", args: []string{"create", "--help"}, want: createUsage},
@@ -257,7 +257,7 @@ func TestCLISubcommandHelp(t *testing.T) {
 		{name: "deprecate", args: []string{"deprecate", "--help"}, want: deprecateUsage},
 		{name: "context", args: []string{"context", "--help"}, want: "factile context <path> <query> [--max-tokens <n>] [--depth 0|1] [--view <id>] [--evaluated-at <datetime>] [--passages] [--current-only]"},
 		{name: "graph", args: []string{"graph", "--help"}, want: "factile graph <path> [--depth 0|1] [--view <id>]"},
-		{name: "validate", args: []string{"validate", "--help"}, want: "factile validate <path> [--view <id>]\nValidate base OKF and optional bundle-local Concept Schema v1 profiles.\nChecks frontmatter only; unknown types remain unprofiled. Writes do not enforce profiles.\nJSON separates okf and concept_schemas, with scope and field diagnostics.\nExit 3 reports validation failures; resource limits abort the operation."},
+		{name: "validate", args: []string{"validate", "--help"}, want: "factile validate <path> [--view <id>]\nValidate base OKF and optional bundle-local Concept Schema v1 profiles.\nChecks frontmatter only; unknown types remain unprofiled. Writes do not enforce profiles.\nJSON separates okf and concept_schemas, with scope and field diagnostics.\nFor connected workspaces, check project_check.scope. A valid local or partial result does not validate the whole project.\nExit 3 reports validation failures; resource limits abort the operation."},
 		{name: "ui", args: []string{"ui", "--help"}, want: "factile ui [--port <port>] [--no-open] [--dev-assets <url>] [--curator]"},
 		{name: "mount", args: []string{"mount", "--help"}, want: "factile mount <source> <mount-path> [--ref <ref|channel> | --revision <revision>] [--writable] [--read-only] [--title <title>] [--description <text>]\n\nSupports local bundle directories, Git remotes, and hosted Factile sources (factile://<publisher>/<source>).\nHosted Factile and Git mounts are always read-only. For private Factile sources, run 'factile auth login' first. Private reads require online access checks, including pinned revisions.\nGit authentication uses your configured HTTPS credential helper or SSH key."},
 		{name: "unmount", args: []string{"unmount", "--help"}, want: "factile unmount <mount-path>"},

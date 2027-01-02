@@ -16,11 +16,12 @@ func (w *LocalWorkspace) Summary(ctx context.Context) (SummaryResult, error) {
 	if err != nil {
 		return SummaryResult{}, err
 	}
-	w, err = w.forProject(ctx, "/")
+	w, err = w.forInspection(ctx, "/")
 	if err != nil {
 		return SummaryResult{}, err
 	}
 	result := SummaryResult{
+		ProjectCheck: w.projectCheck(),
 		Workspace: WorkspaceSummary{
 			WorkspaceDir:  workspace.WorkspaceDir,
 			RootBundleDir: workspace.RootBundleDir,
@@ -29,6 +30,9 @@ func (w *LocalWorkspace) Summary(ctx context.Context) (SummaryResult, error) {
 		},
 	}
 	var health []HealthSummary
+	if check := result.ProjectCheck; check != nil && check.Scope == "local" {
+		health = append(health, HealthSummary{Status: "warning", Message: check.Message})
+	}
 	if list, err := w.List(ctx, "/", ListOptions{Brief: true}); err != nil {
 		health = append(health, HealthSummary{Status: "warning", Message: "Knowledge listing failed: " + err.Error()})
 	} else {
@@ -60,9 +64,14 @@ func (w *LocalWorkspace) Summary(ctx context.Context) (SummaryResult, error) {
 			if source.Kind != vfs.SourceKindLocal || source.Revision == "" {
 				continue
 			}
-			checkout := localCheckoutStatus(ctx, *source)
-			source.LocalCheckout = &checkout
-			if checkout.PinMatches != nil && !*checkout.PinMatches {
+			if source.LocalCheckout == nil {
+				checkout := localCheckoutStatus(ctx, workspace, *source)
+				source.LocalCheckout = &checkout
+			}
+			checkout := source.LocalCheckout
+			if checkout.Export != "" && checkout.Export != "verified" {
+				health = append(health, HealthSummary{Status: "warning", Message: source.MountPath + " " + checkout.Reason})
+			} else if checkout.PinMatches != nil && !*checkout.PinMatches {
 				health = append(health, HealthSummary{Status: "warning", Message: source.MountPath + " checkout differs from the declared revision."})
 			}
 		}
@@ -78,11 +87,19 @@ func (w *LocalWorkspace) Summary(ctx context.Context) (SummaryResult, error) {
 	return result, nil
 }
 
-func localCheckoutStatus(ctx context.Context, source vfs.Mount) vfs.LocalCheckoutStatus {
+func localCheckoutStatus(ctx context.Context, ws vfs.WorkspaceContext, source vfs.Mount) vfs.LocalCheckoutStatus {
 	git := gitsource.NewRunner()
 	git.Timeout = 3 * time.Second
 	if source.SourcePath == "" {
 		return vfs.LocalCheckoutStatus{Reason: "Local source unavailable"}
+	}
+	if source.Revision != "" {
+		// An ignored export can be inside another repository. Its HEAD says
+		// nothing about the mounted bytes unless it tracks the bundle.
+		tracked, err := git.Run(ctx, source.SourcePath, "ls-tree", "-z", "HEAD", "--", ".")
+		if err != nil || len(tracked) == 0 {
+			return exportStatus(ws, source)
+		}
 	}
 	head, err := git.Run(ctx, source.SourcePath, "rev-parse", "--verify", "HEAD")
 	if err != nil {

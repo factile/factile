@@ -18,6 +18,9 @@ func (r *Renderer) RenderSearch(w io.Writer, result factile.SearchResults) error
 	if _, err := fmt.Fprintln(w, "Query: "+result.Query); err != nil {
 		return err
 	}
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
+		return err
+	}
 	for _, issue := range result.ProjectIssues {
 		if _, err := fmt.Fprintln(w, "Warning: "+issue.Message); err != nil {
 			return err
@@ -68,6 +71,9 @@ func (r *Renderer) RenderContext(w io.Writer, result factile.ContextPack) error 
 		return err
 	}
 	selection := map[string]any{"path": result.Path, "query": result.Query, "view": result.View, "evaluated_at": result.EvaluatedAt, "budget": result.Budget, "omitted": result.Omitted}
+	if result.ProjectCheck != nil {
+		selection["project_check"] = result.ProjectCheck
+	}
 	if len(result.ProjectIssues) > 0 {
 		selection["project_issues"] = result.ProjectIssues
 	}
@@ -103,6 +109,9 @@ func (r *Renderer) RenderContext(w io.Writer, result factile.ContextPack) error 
 
 func (r *Renderer) RenderGraph(w io.Writer, result factile.GraphResult) error {
 	if _, err := fmt.Fprintln(w, r.path("Graph "+result.Path)); err != nil {
+		return err
+	}
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
 		return err
 	}
 	if len(result.Nodes) > 0 {
@@ -148,6 +157,9 @@ func (r *Renderer) RenderGraph(w io.Writer, result factile.GraphResult) error {
 }
 
 func (r *Renderer) RenderValidation(w io.Writer, result factile.ValidationResult) error {
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
+		return err
+	}
 	status := "valid"
 	if !result.Valid {
 		status = "invalid"

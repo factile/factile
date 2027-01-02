@@ -4,8 +4,8 @@ title: Root Layout v2 Command Reference
 description: Accepted command syntax for the explicit Factile workspace and bundle model.
 tags: [factile, cli, commands, reference]
 generated:
-  at: "2027-01-01T23:57:13.884387371Z"
-  by: factile/v0.14.0
+  at: "2027-01-02T09:03:22.648441556Z"
+  by: factile/v0.15.0
 legacy_metadata:
   timestamp: "2026-07-27T00:00:00+02:00"
 ---
@@ -26,7 +26,7 @@ Global options may appear before or after a command.
 
 | Option | Purpose |
 |---|---|
-| `--workspace <directory>` | Select one exact existing directory without searching upward. `init` may establish a workspace there; every other workspace-aware command requires an existing `[workspace]`. |
+| `--workspace <directory>` | Select one exact existing directory without searching upward. `init`, `connect` and approved `project setup` can establish a workspace there. |
 | `--okf-bundle <directory>` | Read one physical OKF bundle without workspace mounts. |
 | `--json` | Emit stable structured results. |
 | `--format text\|json` | Select output explicitly; JSON is the compatibility-equivalent of `--json`. |
@@ -38,7 +38,8 @@ Global options may appear before or after a command.
 ## Codex setup and team discovery
 
 ```text
-factile setup codex [--offline] [--json]
+factile setup codex [--check | --offline] [--json]
+factile setup codex --sign-in-only
 factile catalog --org <slug> [--json]
 ```
 
@@ -49,13 +50,95 @@ On an older release, run `factile update` first.
 onboarding skill. An interactive terminal offers private Cloud sign-in
 when needed. `--offline`, `--quiet`, JSON and redirected streams skip
 Cloud. A successful JSON result includes `ready`, `skill_path`, `files`,
-`cloud` and `next`. Readiness covers the files only.
+`cloud` and `next`. Readiness covers the files only. Where supported,
+`--check` skips installation and Cloud, reporting `missing`, `outdated`
+or `unchanged` per file. Local edits or unmanaged conflicts stop setup
+and require review. `--sign-in-only` skips installation and skill checks.
+It requires a private terminal with all streams attached, without JSON or
+quiet output. Check help first. Released 0.15.0 lacks setup `--check` and
+`--sign-in-only` and login `--agent`.
 
 With an authorized human session, `catalog` lists visible projects,
 knowledge bases and defaults. Confirm the account and membership with
 `factile auth status --json`. Use the requested or bound organization
 and ask if multiple memberships are possible and the choice is unclear.
 Discovery does not connect the checkout.
+
+## Project setup
+
+This candidate command requires a Server with project setup preview,
+revision checks and write receipts. Released CLI 0.15.0 lacks it. Check
+`factile project setup --help` first. A response of `setup_unsupported`
+requires an authorized owner or administrator to review the exact request
+in Cloud and confirm the resulting project ID and selections.
+
+```text
+factile [--workspace <root>] project setup <organization/project> --input <file|-> [--apply <approval>] --json
+```
+
+Use a signed-in human session and confirm the organization with `catalog`.
+To choose an existing project, supply its exact stable ID as well as the
+organization and project slugs. A member can select a visible project.
+Required source access is checked even without a checkout.
+
+```json
+{"project_id":"project_123"}
+```
+
+For a new project, specify the audience. Empty `group_ids` shares project
+metadata across the organization. Either request can include `add`.
+For example, the following private `request.json` creates a project with
+one required knowledge base.
+
+```json
+{"create":{"title":"Forecast","description":"Delivery planning","group_ids":[]},"add":[{"knowledge_base_id":"kb_1","relation":"uses","policy":"follow","required":true}]}
+```
+
+Only a direct human owner or administrator with `factile.read` and
+`factile.publish` can create a project or add selections. Use `maintains`
+only for confirmed responsibility. Use `follow` for current links or
+`pin` for the exact revisions shown. Setup preserves existing selections,
+access rules, audience, defaults and proposal policy. It publishes nothing.
+
+Preview with the file or pass one JSON object on stdin using `--input -`.
+Omit `--workspace` for hosted-only use. Include `--workspace .` on **both**
+commands to connect this directory after Server verification. The preview
+lists affected files, including any workspace initialization and reader
+setup. The Server resolves the proposed selections and team IDs without
+saving a project. Proposed text and local paths stay local during preview.
+
+```sh
+factile project setup acme/forecast --input request.json --json
+```
+
+Example preview fields, abbreviated for readability
+
+```json
+{"status":"preview","action":"create","name":"acme/forecast","metadata_audience":"organization","checkout":null,"approval":"sha256:…"}
+```
+
+Review `access`, `defaults`, `change`, `resolution` and `checkout`. A
+`blocked` result has no approval. Follow its `handoff` without relaxing
+restrictions. After the person approves, set `APPROVAL` to the complete
+returned value and repeat the identical request.
+
+```sh
+factile project setup acme/forecast --input request.json --apply "$APPROVAL" --json
+```
+
+Example approved result fields
+
+```json
+{"status":"saved","verified":{"project":{"project_id":"project_123","version":1},"complete":true},"checkout":null}
+```
+
+`selected` confirms an existing project. After a lost response retry the
+same approved request to check its receipt. `reconciled` confirms a prior
+write. For a changed preview or a saved project with an incomplete local
+connection, inspect the project ID and local diff. Preview by ID and
+approve only the remaining work. Never create a replacement or delete the
+saved project to undo a local failure. After connection check
+`factile status --json` and read the intended sources.
 
 ## Bootstrap and summary
 
@@ -303,6 +386,7 @@ commands need no workspace or logical `/` and create no `.factile/` state.
 
 ```text
 factile auth login  [--server <url>] [--org <slug>] [--no-browser] [--json]
+factile auth login --agent --json [--server <url>] [--org <slug>] [--principal <id>]
 factile auth status [--server <url>] [--offline] [--json]
 factile auth logout [--server <url>] [--json]
 
@@ -325,6 +409,36 @@ user-scoped credential storage (OS keychain with `0600`
 `~/.config/factile/credentials.json` fallback). Custom CA bundles can be
 configured with `FACTILE_CA_BUNDLE` or `SSL_CERT_FILE`. Headless CI workflows
 can supply `FACTILE_TOKEN` and `FACTILE_ORGANIZATION_ID`.
+
+**Agent sign-in** requires `--agent --json`. Ordinary login can print
+private details to stderr even with `--json`. Agent mode checks current
+access, reuses a valid session, and never replaces an environment token.
+When sign-in is needed, the CLI passes a one-use loopback address to the
+system browser. The page shows the private approval link. The CLI waits
+for the authorization service and checks the stored account again. Opening
+the page alone cannot complete sign-in.
+
+On success, use `state`, `server`, `principal_kind`, `principal_id` and
+`organizations` from the online result. `--principal` requires an exact
+human ID. `--org` takes a known slug. For a display name, omit `--org`
+and find a unique match in `organizations`. Ask if several choices fit.
+The result identifies the requested, environment-pinned or sole membership.
+A `FACTILE_ORGANIZATION_ID` pin on an environment token must match the
+request and a current membership. Agent sign-in and automatic refresh
+preserve the saved organization and existing default server.
+
+Linux terminal Codex uses `xdg-open`. An existing session works headlessly.
+For a new sign-in, the host needs a display or an existing private
+`BROWSER` handler that opens the CLI host's loopback page. SSH alone does
+not provide a private approval surface. With neither route, with
+`FACTILE_NO_BROWSER`, on a failed handoff or if the provider lacks a
+complete link, the CLI returns `private_ui_unavailable`. Offer
+`factile setup codex --sign-in-only` in the person's own private terminal
+on the same host.
+Stop on `auth_denied`, `auth_cancelled`, `auth_expired`, `revoked`,
+`account_mismatch`, `organization_unavailable`, `unreachable` or
+`auth_failed`. Avoid automatic retries. See the
+[Codex procedure](../guides/agents-and-mcp.md).
 
 `factile publish` validates the local OKF bundle, rejects symlinks, secret
 files or embedded tokens, and oversize artifacts, builds a deterministic ZIP

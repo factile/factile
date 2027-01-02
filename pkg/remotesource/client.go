@@ -451,6 +451,10 @@ func (c *Client) doJSON(
 	sourceURI string,
 	out any,
 ) (ResponseMeta, error) {
+	return c.doJSONWithKey(ctx, method, endpointPath, query, payload, sourceURI, out, "")
+}
+
+func (c *Client) doJSONWithKey(ctx context.Context, method, endpointPath string, query url.Values, payload any, sourceURI string, out any, key string) (ResponseMeta, error) {
 	server, err := c.Server()
 	if err != nil {
 		return ResponseMeta{}, err
@@ -489,6 +493,9 @@ func (c *Client) doJSON(
 			return ResponseMeta{}, &Error{Code: ErrValidationFailed, Message: "Invalid remote source request URL."}
 		}
 		httpReq.Header.Set("Accept", "application/json")
+		if key != "" {
+			httpReq.Header.Set("Idempotency-Key", key)
+		}
 		if encodedBody != nil {
 			httpReq.Header.Set("Content-Type", "application/json")
 		}

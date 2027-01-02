@@ -84,6 +84,7 @@ type Mount struct {
 }
 
 type LocalCheckoutStatus struct {
+	Export           string `json:"export,omitempty"`
 	ObservedRevision string `json:"observed_revision,omitempty"`
 	PinMatches       *bool  `json:"pin_matches,omitempty"`
 	Dirty            *bool  `json:"dirty,omitempty"`

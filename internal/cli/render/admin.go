@@ -138,6 +138,9 @@ func (r *Renderer) RenderUnmount(w io.Writer, result factile.UnmountResult) erro
 }
 
 func (r *Renderer) RenderMountList(w io.Writer, result factile.MountListResult) error {
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
+		return err
+	}
 	if len(result.Mounts) == 0 {
 		_, err := fmt.Fprintln(w, "No mounts configured.")
 		return err

@@ -34,35 +34,49 @@ and using the CLI never requires a separate specification checkout.
 
 ## Get started with Codex
 
-Install Factile and set up Codex in your own terminal.
+Open Codex in the project and say **“Onboard this project to Factile in
+Acme.”** Use your organization's name. In a checkout with a reviewed
+`factile.project.toml`, say **“Get me started with this project.”**
+
+**Linux terminal with a browser.** Codex reuses your CLI session. If you
+need to sign in, Factile opens a private page through `xdg-open`. Follow
+the link and approve CLI access. Codex waits and checks your account and
+organization automatically. No browser automation or pasted output is
+needed. Review project changes separately.
+
+**SSH or headless Linux.** Existing access works without a browser. For
+new access, a trusted display or existing `BROWSER` handler must open the
+private page on the CLI host's loopback address. An SSH terminal alone
+cannot do this. If the private page is unavailable, run
+`factile setup codex --sign-in-only` in your own private terminal on
+that host with the same CLI configuration. This skips skill installation.
+On released 0.15.0 use `factile setup codex` for a managed skill.
+Follow the link on any device. Keep the link and code out of chat.
+Codex can continue local discovery and recheck CLI access.
+
+**First installation.** Ask **“Install Factile and onboard this project.”**
+If your host cannot install or find Factile, run this once in your terminal.
 
 ```bash
-npm install -g factile && factile setup codex
+npm install -g factile && factile setup codex --offline
 ```
 
-Already installed? Run `factile setup codex`. If you're on a version before
-0.15.0, run `factile update` first to get `setup` and `catalog`. Rerun setup
-after upgrades to refresh the skill. For a source build, use the same binary
-on PATH for setup and Codex.
+With the CLI already installed, use `factile setup codex --offline` to add
+or refresh the skill without signing in. Versions before 0.15.0 need an
+upgrade for `setup` and `catalog`. Use the same trusted CLI on PATH for
+setup and Codex. Set `FACTILE_SERVER` first for a custom server. Setup
+verifies `$HOME/.agents/skills/factile-onboard` and preserves local edits,
+repository files, other skills and MCP settings.
 
-Setup offers to sign you in to Factile Cloud for team discovery if needed.
-Approve in a browser on any device and keep the link and code private.
-Set `FACTILE_SERVER` first for a custom server. To skip Cloud entirely,
-use `factile setup codex --offline`.
-
-Open Codex in a project and say **“Onboard this project to Factile.”**
-In a checkout with `factile.project.toml`, say **“Get me started with this project.”**
-Review the suggested changes before approving any connection or edits.
-
-Setup verifies the user skill in `$HOME/.agents/skills/factile-onboard`.
-It leaves repositories, existing reader or curator skills and MCP settings
-alone. Preserve local edits before resolving any reported conflicts.
-
-**For an agent asked “Install Factile and onboard this project.”** Install
-the CLI if needed, run `factile setup codex --json` and read the returned
-`skill_path` in this session. Follow the skill for local inspection and
-authorized discovery. Leave login to the person in a private terminal.
-Preview and get approval before editing, connecting or uploading.
+**For a running agent**, verify the trusted executable and `factile version`.
+Check help for `factile setup codex --check --json` and
+`factile auth login --agent --json`. The 0.15.0 release lacks these flags.
+When installation is requested, install the CLI if missing, run
+`factile setup codex --json` and read the returned `skill_path` now.
+Restart Codex only if the host cannot see the new executable or skill.
+Follow the [agent procedure](docs/guides/agents-and-mcp.md) for authorized
+discovery and private approval. Ordinary login can print the code even
+with JSON output. Preview and get approval before project changes.
 
 ## Install the CLI
 
@@ -345,11 +359,10 @@ fail closed). Without a usable snapshot, the read fails with
 ## Discover team knowledge from a terminal
 
 You can check for existing projects before setting up a workspace.
-Run `factile auth status --json` to confirm the server, signed-in human
-account and active memberships. If needed, sign in privately with
-`factile setup codex` or `factile auth login --no-browser`. Approve in
-any browser and keep the link and code private. Use the same CLI and
-configuration when starting Codex.
+In Codex, use the [private approval flow](#get-started-with-codex).
+The agent runs `factile auth login --agent --json` to reuse or verify
+access. In your own terminal, `factile auth status --json` checks the
+server, signed-in human account and active memberships.
 
 Choose the organization from the request or the project's binding and
 check membership. When more than one is possible, confirm the choice
@@ -372,25 +385,38 @@ failures return a nonzero exit code.
 
 ## Connect a team project
 
-Use CLI 0.13 or later and a server with project support. In Cloud, choose
-**Library → Add to project**. Copy the first connection command from the
-project page and run it at the root of each checkout. For example:
+Share a reviewed `factile.project.toml` in Git only if every repository
+reader may see the project name and stable ID. Otherwise keep it local
+and send the project link privately to authorized teammates. Never share
+`.factile/`, caches, credentials, private paths or personal settings.
 
-```bash
-factile version
-factile connect acme/intake
-factile status
-```
+Open Codex at the reviewed checkout root with your own account. With a
+binding, say **“Get me started with this project.”** Without one, use
+**“Get me started with this project in Factile.”** followed by the trusted
+project link. Verify the server, organization and project ID before changes.
 
-Commit `factile.project.toml` with the workspace. Keep `.factile/` local.
-After cloning, each teammate runs `factile connect` and signs in with their
-own account. Use `--no-browser` for a headless terminal. Set `FACTILE_SERVER`
-first for a custom server. Start your agent with the same CLI on PATH.
+- **Reviewed binding.** After approval, run
+  `factile --workspace . connect --quiet --json` from that root.
+- **No binding.** If the CLI and server support `project setup`, preview
+  `factile --workspace . project setup ORG/SLUG --input - --json` with
+  the confirmed catalog ID on stdin, for example `{"project_id":"project_123"}`.
+  Review the selection and checkout changes. After approval, repeat with
+  identical input and `--apply <approval>` using the preview's value.
+  Stop on any identity mismatch.
 
-Connected reads require network access to check permissions and approved
-revisions. Project membership alone does not grant access to a knowledge
-base. A pinned selection stays fixed until a manager updates it. When a
-running MCP reader reports a revision change, refresh and read again.
+CLI 0.13 and later support `factile connect ORG/SLUG`. A name alone cannot
+verify the intended ID before binding. If preview is unavailable (including
+on CLI 0.15.0), obtain a reviewed binding or defer connection. Use
+`--no-browser` only in a private terminal because it can print a code.
+
+Check `factile --workspace . status --json` for access, revisions and pins.
+Project membership alone does not grant source access. Protected reads
+check permissions online. Pins stay fixed until a manager updates them.
+When a running MCP reader reports a revision change, refresh and read again.
+
+Even a local path in a bound workspace can trigger an online check. For
+offline work, read files you may access independently or use
+`factile --okf-bundle docs read /path --json` with the local bundle and path.
 
 For a correction, use `factile read <path> --json` to inspect the source
 and `factile propose --help` for the required revision, link, channel and
@@ -465,8 +491,10 @@ freshness check use `factile review list <path>`. Both commands are read-only.
 
 ## Factile Cloud Authentication, Remote Mounts, and Publishing
 
-Local and Git workspaces work completely offline with no account. To mount
-private `factile://` sources or publish bundles to Factile Cloud:
+Local and Git workspaces work completely offline with no account. In Codex
+use [agent sign-in](#get-started-with-codex). The following commands are
+for your own private terminal. Ordinary login prints approval details even
+with `--json`.
 
 ```bash
 factile auth login [--server https://factile.com] [--org <org-slug>]

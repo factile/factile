@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -17,6 +18,7 @@ import (
 // A checked project belongs to one operation, never to an MCP session. Nested
 // calls (e.g. a view or list cards) use the same authorized, immutable revisions.
 type checkedProject struct {
+	check  *ProjectCheck
 	detail remotesource.ProjectDetail
 	mounts []vfs.Mount
 	client *remotesource.Client
@@ -60,11 +62,135 @@ func (s *projectSession) observe(mounts []vfs.Mount, scope string, refresh bool)
 	return nil
 }
 
-func (w *LocalWorkspace) forProject(ctx context.Context, scope string) (*LocalWorkspace, error) {
-	return w.projectOperation(ctx, scope, false)
+type projectOptions struct {
+	inspect bool
+	refresh bool
+	view    []string
 }
 
-func (w *LocalWorkspace) projectOperation(ctx context.Context, scope string, refresh bool) (*LocalWorkspace, error) {
+func (w *LocalWorkspace) forProject(ctx context.Context, scope string) (*LocalWorkspace, error) {
+	return w.projectOperation(ctx, scope, projectOptions{})
+}
+
+// Only direct inspection may fall back to independently configured local files.
+// Queries across sources, references, refresh and writes still require the live selection.
+func (w *LocalWorkspace) forInspection(ctx context.Context, scope string, view ...string) (*LocalWorkspace, error) {
+	return w.projectOperation(ctx, scope, projectOptions{inspect: true, view: view})
+}
+
+func (w *LocalWorkspace) localInspection(ctx context.Context, scope string, opts projectOptions, err error, selected ...vfs.ProjectSource) (*LocalWorkspace, error) {
+	view := opts.view
+	if !opts.inspect || w.projectPin != nil || (view != nil && len(view) == 0) {
+		return nil, err
+	}
+	check := &ProjectCheck{Scope: "local", Code: ErrorCode(err), RequiredAccess: "unknown"}
+	switch check.Code {
+	case ErrAuthRequired:
+		check.Message = "Local only. Sign in to check Cloud access and required project knowledge."
+	case ErrPermissionDenied, ErrEntitlementDenied, ErrSourceNotFound, "project_not_found":
+		check.Message = "Local only. Check your account and project access. Required knowledge is unknown."
+	case ErrRemoteSourceUnavailable, ErrRateLimited, "authentication_unavailable":
+		check.Message = "Local only. Cloud is unavailable. Retry to check required project knowledge."
+	case "project_incomplete":
+		if scope == "/" && view == nil {
+			return nil, err
+		}
+		check.RequiredAccess = "blocked"
+		check.Message = "Local only. Required project knowledge is unavailable. Check access and pinned revisions."
+	default:
+		return nil, err
+	}
+	ws, _ := w.resolvedWorkspace()
+	mounts, loadErr := w.localMounts()
+	if loadErr != nil {
+		return nil, NormalizeError(loadErr)
+	}
+	for _, source := range selected {
+		if projectMountInScope(source.MountPath, scope, view) {
+			return nil, err
+		}
+	}
+	// The catalog may omit an unavailable source. Only unqualified root
+	// diagnostics can skip a hosted descriptor in the requested scope.
+	if scope != "/" || view != nil {
+		for _, m := range mounts {
+			if m.Kind == vfs.SourceKindFactile && projectMountInScope(m.MountPath, scope, view) {
+				return nil, err
+			}
+		}
+	}
+	mounts = slices.DeleteFunc(mounts, func(m vfs.Mount) bool { return m.Kind != vfs.SourceKindLocal })
+	if w.shadowsProject(ws, mounts, scope, view) {
+		return nil, err
+	}
+	if view == nil && scope != "/" {
+		target, resolveErr := vfs.Resolve(mounts, scope)
+		if resolveErr != nil || !target.Exists {
+			return nil, err
+		}
+	}
+	for i, m := range mounts {
+		if projectMountInScope(m.MountPath, scope, view) {
+			checkout := localCheckoutStatus(ctx, ws, m)
+			mounts[i].LocalCheckout = &checkout
+		}
+	}
+	op := NewWorkspace(w.opts)
+	op.opts.Workspace, op.opts.ReadOnly = ws.WorkspaceDir, true
+	op.checked = &checkedProject{mounts: mounts, check: check}
+	return op, nil
+}
+
+// Views narrow a command to the intersection of its path and the view paths.
+func projectMountInScope(mount, scope string, view []string) bool {
+	if view == nil {
+		return mountIntersectsScope(mount, scope)
+	}
+	return slices.ContainsFunc(view, func(p string) bool { return mountIntersectsScope(mount, p) })
+}
+
+// The catalog deliberately omits hidden sources. Earlier paths can rule out
+// a local collision, but must never appear in a response to the reader.
+func (w *LocalWorkspace) shadowsProject(ws vfs.WorkspaceContext, mounts []vfs.Mount, scope string, view []string) bool {
+	conflict := func(mount string) bool {
+		if !projectMountInScope(mount, scope, view) {
+			return false
+		}
+		// An explicit view cannot be satisfied by a local parent directory
+		// if a project mount selected by the view is unavailable.
+		if view != nil {
+			m, ok := mountByPath(mounts, mount)
+			return !ok || m.ProjectSource == nil || m.SourceStatus == nil
+		}
+		if ensureRootMountTargetAvailable(ws.RootBundleDir, mount) != nil {
+			return true
+		}
+		return slices.ContainsFunc(mounts, func(m vfs.Mount) bool {
+			return m.MountPath != "/" && m.ProjectSource == nil && mountIntersectsScope(m.MountPath, mount)
+		})
+	}
+	if w.session != nil {
+		w.session.mu.Lock()
+		for mount := range w.session.seen {
+			if conflict(mount) {
+				w.session.mu.Unlock()
+				return true
+			}
+		}
+		w.session.mu.Unlock()
+	}
+	cache, err := remotesource.OpenCacheForStatus(ws, nil)
+	return err != nil || cache.ConflictsWithProject(conflict)
+}
+
+func (w *LocalWorkspace) projectCheck() *ProjectCheck {
+	if w.checked == nil {
+		return nil
+	}
+	return w.checked.check
+}
+
+func (w *LocalWorkspace) projectOperation(ctx context.Context, scope string, opts projectOptions) (*LocalWorkspace, error) {
 	if w.checked != nil || w.referenceMounts != nil || w.opts.OKFBundle != "" {
 		return w, nil
 	}
@@ -84,15 +210,48 @@ func (w *LocalWorkspace) projectOperation(ctx context.Context, scope string, ref
 	}
 	remote, err := w.remoteClient()
 	if err != nil {
-		return nil, err
+		return w.localInspection(ctx, scope, opts, err)
 	}
 	client, detail, err := remote.Project(ctx, *ref)
 	if err != nil {
-		return nil, NormalizeError(err)
+		return w.localInspection(ctx, scope, opts, NormalizeError(err))
 	}
-	checked, err := w.checkProject(ctx, client, detail, scope)
+	view := opts.view
+	checked, err := w.checkProjectWithCache(ctx, client, detail, scope, ws, ws, view...)
 	if err != nil {
-		return nil, err
+		// With a complete catalog only in-scope sources are fetched.
+		// A failure fetching one must never become a local-only success.
+		if CheckProjectCoverage(detail) == nil {
+			return nil, err
+		}
+		return w.localInspection(ctx, scope, opts, err, detail.Sources...)
+	}
+	if len(checked.detail.Issues) != 0 {
+		if w.shadowsProject(ws, checked.mounts, scope, view) {
+			return nil, NewError(ErrAmbiguousTarget, "A local path may overlap unavailable project knowledge. Check access before using this scope.")
+		}
+		checked.check = &ProjectCheck{Scope: "available", RequiredAccess: "unchecked", Code: "project_partial",
+			Message: "Available sources only. Some optional project knowledge is unavailable. Check access and publication."}
+	}
+	if scope == "/" && view == nil {
+		if checked.check == nil {
+			checked.check = &ProjectCheck{Scope: "project", Message: "Selected sources checked. This does not establish freshness or coverage for your task."}
+			if len(checked.detail.Sources) == 0 {
+				checked.check.Message = "No project sources selected. Only workspace sources were checked."
+			}
+		}
+		checked.check.RequiredAccess = "none"
+		for _, s := range checked.detail.Sources {
+			if s.Required {
+				checked.check.RequiredAccess = "passed"
+				break
+			}
+		}
+	} else if scope != "" {
+		if checked.check == nil {
+			checked.check = &ProjectCheck{Scope: "scoped", RequiredAccess: "unchecked"}
+		}
+		checked.check.Message = strings.TrimSpace(checked.check.Message + " Scoped result. Required access across the project was not checked.")
 	}
 	if pin := w.projectPin; pin != nil {
 		m, ok := mountByPath(checked.mounts, pin.MountPath)
@@ -101,7 +260,7 @@ func (w *LocalWorkspace) projectOperation(ctx context.Context, scope string, ref
 		}
 	}
 	if w.session != nil {
-		if err := w.session.observe(checked.mounts, scope, refresh); err != nil {
+		if err := w.session.observe(checked.mounts, scope, opts.refresh); err != nil {
 			return nil, err
 		}
 	}
@@ -146,32 +305,126 @@ func CheckProjectCoverage(p remotesource.ProjectDetail) error {
 	return &AppError{Code: "project_incomplete", Message: message, Details: map[string]any{"issues": p.Issues, "complete": false}}
 }
 
+// NewProjectStage creates a private temporary workspace outside the checkout.
+// The caller removes WorkspaceDir when the join finishes.
+func NewProjectStage(checkout string) (vfs.WorkspaceContext, error) {
+	var empty vfs.WorkspaceContext
+	root, err := os.Stat(checkout)
+	if err != nil {
+		return empty, err
+	}
+	base, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return empty, err
+	}
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		return empty, err
+	}
+	// TMPDIR can point into this checkout or its enclosing Git worktree.
+	for dir := base; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil {
+			return empty, err
+		}
+		// An empty .git in a shared temp directory is unrelated. A Git
+		// directory has HEAD. A nonempty file can point to a separate gitdir.
+		marker := filepath.Join(dir, ".git")
+		git, err := os.Lstat(marker)
+		worktree := !os.IsNotExist(err)
+		if err == nil && git.IsDir() {
+			_, err = os.Lstat(filepath.Join(marker, "HEAD"))
+			worktree = !os.IsNotExist(err)
+		} else if err == nil && git.Mode().IsRegular() {
+			worktree = git.Size() > 0
+		}
+		if os.SameFile(info, root) || worktree {
+			return empty, NewError(ErrInvalidWorkspace, "Choose a temporary directory outside the checkout and any Git worktree before connecting.")
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	temp, err := os.MkdirTemp(base, ".factile-connect-*")
+	if err != nil {
+		return empty, err
+	}
+	return vfs.WorkspaceContext{WorkspaceDir: temp, StateDir: filepath.Join(temp, vfs.StateDirname)}, nil
+}
+
+func checkProjectBinding(dir string, expected vfs.ProjectReference) (*vfs.ProjectReference, error) {
+	ref, err := vfs.LoadProject(dir)
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	if ref != nil && *ref != expected {
+		return nil, NewError(ErrInvalidWorkspace, "Workspace is already connected to a different project. Check factile.project.toml.")
+	}
+	return ref, nil
+}
+
 // Connect verifies the selection and materializes it before recording any binding.
 func (w *LocalWorkspace) Connect(ctx context.Context, client *remotesource.Client, detail remotesource.ProjectDetail) (remotesource.ProjectDetail, error) {
 	if w.opts.ReadOnly || w.opts.OKFBundle != "" {
 		return remotesource.ProjectDetail{}, NewError(ErrSourceReadOnly, "Workspace is read-only.")
 	}
-	checked, err := w.checkProject(ctx, client, detail, "/")
-	if err != nil {
-		return remotesource.ProjectDetail{}, err
-	}
 	ws, err := w.resolvedWorkspace()
 	if err != nil {
 		return remotesource.ProjectDetail{}, NormalizeError(err)
+	}
+	ref, err := checkProjectBinding(ws.WorkspaceDir, detail.Reference())
+	if err != nil {
+		return remotesource.ProjectDetail{}, err
+	}
+
+	// A first join (including a clone with a shared binding) may fail on a
+	// later required source. Keep downloads separate from existing state.
+	cache := ws
+	remote := filepath.Join(ws.StateDir, "cache", "remote")
+	_, statErr := os.Lstat(remote)
+	stageDownloads := len(detail.Sources) > 0 && (ref == nil || os.IsNotExist(statErr))
+	if stageDownloads {
+		if _, err := remotesource.OpenCacheForStatus(ws, nil); err != nil {
+			return remotesource.ProjectDetail{}, NormalizeError(err)
+		}
+		cache, err = NewProjectStage(ws.WorkspaceDir)
+		if err != nil {
+			return remotesource.ProjectDetail{}, err
+		}
+		defer os.RemoveAll(cache.WorkspaceDir)
+	}
+	checked, err := w.checkProjectWithCache(ctx, client, detail, "/", ws, cache)
+	if err != nil {
+		return remotesource.ProjectDetail{}, err
+	}
+	if stageDownloads {
+		if _, err := checkProjectBinding(ws.WorkspaceDir, detail.Reference()); err != nil {
+			return remotesource.ProjectDetail{}, err
+		}
+		if _, err := remotesource.OpenCache(ws, client); err != nil {
+			return remotesource.ProjectDetail{}, NormalizeError(err)
+		}
 	}
 	if err := vfs.BindProject(ws, detail.Reference()); err != nil {
 		return remotesource.ProjectDetail{}, NormalizeError(err)
 	}
+	if stageDownloads {
+		// Reuse only new entries. The next authorized read can rebuild them.
+		staged := filepath.Join(cache.StateDir, "cache", "remote")
+		entries, _ := os.ReadDir(staged)
+		for _, entry := range entries {
+			dst := filepath.Join(remote, entry.Name())
+			if _, err := os.Lstat(dst); os.IsNotExist(err) {
+				_ = os.Rename(filepath.Join(staged, entry.Name()), dst)
+			}
+		}
+	}
 	return checked.detail, nil
 }
 
-func (w *LocalWorkspace) checkProject(ctx context.Context, client *remotesource.Client, detail remotesource.ProjectDetail, scope string) (*checkedProject, error) {
+func (w *LocalWorkspace) checkProjectWithCache(ctx context.Context, client *remotesource.Client, detail remotesource.ProjectDetail, scope string, ws, cache vfs.WorkspaceContext, view ...string) (*checkedProject, error) {
 	if err := CheckProjectCoverage(detail); err != nil {
 		return nil, err
-	}
-	ws, err := w.resolvedWorkspace()
-	if err != nil {
-		return nil, NormalizeError(err)
 	}
 	mounts, err := w.localMounts()
 	if err != nil {
@@ -180,8 +433,8 @@ func (w *LocalWorkspace) checkProject(ctx context.Context, client *remotesource.
 	ref := detail.Reference()
 	for i, m := range mounts {
 		mounts[i].ProjectName = ref.Name
-		if scope != "" && m.Kind == vfs.SourceKindLocal && mountIntersectsScope(m.MountPath, scope) {
-			checkout := localCheckoutStatus(ctx, m)
+		if scope != "" && m.Kind == vfs.SourceKindLocal && projectMountInScope(m.MountPath, scope, view) {
+			checkout := localCheckoutStatus(ctx, ws, m)
 			mounts[i].LocalCheckout = &checkout
 		}
 	}
@@ -189,7 +442,7 @@ func (w *LocalWorkspace) checkProject(ctx context.Context, client *remotesource.
 	if err != nil {
 		return nil, err
 	}
-	return materializeProject(ctx, ws, client, detail, mounts, scope)
+	return materializeProject(ctx, cache, client, detail, mounts, scope, view...)
 }
 
 // StageProject checks the planned root, including any existing descriptors,
@@ -224,10 +477,13 @@ func StageProject(ctx context.Context, target, stage vfs.WorkspaceContext, clien
 	if err != nil {
 		return empty, err
 	}
+	if _, err := checkProjectBinding(target.WorkspaceDir, detail.Reference()); err != nil {
+		return empty, err
+	}
 	return checked.detail, nil
 }
 
-func materializeProject(ctx context.Context, ws vfs.WorkspaceContext, client *remotesource.Client, detail remotesource.ProjectDetail, mounts []vfs.Mount, scope string) (*checkedProject, error) {
+func materializeProject(ctx context.Context, ws vfs.WorkspaceContext, client *remotesource.Client, detail remotesource.ProjectDetail, mounts []vfs.Mount, scope string, view ...string) (*checkedProject, error) {
 	ref := detail.Reference()
 	var cache *remotesource.Cache
 	var err error
@@ -238,7 +494,7 @@ func materializeProject(ctx context.Context, ws vfs.WorkspaceContext, client *re
 			visible = append(visible, mount)
 			continue
 		}
-		if scope != "" && mountIntersectsScope(mount.MountPath, scope) {
+		if scope != "" && projectMountInScope(mount.MountPath, scope, view) {
 			if cache == nil {
 				cache, err = remotesource.OpenCache(ws, client)
 				if err != nil {
@@ -252,12 +508,13 @@ func materializeProject(ctx context.Context, ws vfs.WorkspaceContext, client *re
 				if !errors.As(err, &app) {
 					return nil, err
 				}
-				detail.Issues = append(detail.Issues, remotesource.ProjectIssue{Code: app.Code, Message: fmt.Sprintf("%s: %s", mount.MountPath, app.Message), Required: mount.ProjectSource.Required})
+				// Source access may have changed since the catalog response.
+				detail.Issues = append(detail.Issues, remotesource.ProjectIssue{Code: app.Code, Message: "Selected project source unavailable. Check access and revision.", Required: mount.ProjectSource.Required})
 				if mount.ProjectSource.Required {
 					return nil, CheckProjectCoverage(detail)
 				}
-				if mountMatchesPath(mount.MountPath, scope) {
-					return nil, err
+				if view != nil || mountMatchesPath(mount.MountPath, scope) {
+					return nil, NewError(app.Code, "Selected project source unavailable. Check access and revision.")
 				}
 				continue
 			}

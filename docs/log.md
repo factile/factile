@@ -2,6 +2,8 @@
 
 ## 2027-01-02
 
+- Documented [private CLI sign-in from Codex](guides/agents-and-mcp.md) and [read-only onboarding skill checks](reference/commands.md).
+
 - Documented [browser access to hosted Material files](architecture/overview.md) and the limits of local copies.
 
 - Documented [optional read-only Material tools in local MCP](guides/agents-and-mcp.md), workspace selection and the decoded file limit.

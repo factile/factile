@@ -17,18 +17,22 @@ func TestOnboardingUpgradeAndEditProtection(t *testing.T) {
 		"SKILL.md":                 {Data: []byte("old skill")},
 		"references/connection.md": {Data: []byte("old reference")},
 	}
-	if _, err := installOnboarding(home, root, old); err != nil {
+	if _, err := installOnboarding(home, root, old, false); err != nil {
 		t.Fatal(err)
 	}
 	current, err := fs.Sub(onboardAssets, "assets/factile-onboard")
 	if err != nil {
 		t.Fatal(err)
 	}
+	check, err := installOnboarding(home, root, current, true)
+	if err != nil || len(check) == 0 || check[0].Action != "outdated" {
+		t.Fatal("expected a read-only skill upgrade check")
+	}
 	reference := filepath.Join(root, "references", "connection.md")
 	if err := os.WriteFile(reference, []byte("edited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installOnboarding(home, root, current); err == nil {
+	if _, err := installOnboarding(home, root, current, false); err == nil {
 		t.Fatal("accepted edited reference")
 	}
 	for name, want := range map[string]string{"SKILL.md": "old skill", "references/connection.md": "edited"} {
@@ -39,13 +43,13 @@ func TestOnboardingUpgradeAndEditProtection(t *testing.T) {
 	if err := os.WriteFile(reference, old["references/connection.md"].Data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installOnboarding(home, root, current); err != nil {
+	if _, err := installOnboarding(home, root, current, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(reference); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installOnboarding(home, root, current); err != nil {
+	if _, err := installOnboarding(home, root, current, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"SKILL.md", "references/connection.md", "agents/openai.yaml"} {

@@ -112,10 +112,11 @@ type CardSummary struct {
 }
 
 type ListResult struct {
-	Path      string            `json:"path"`
-	Folders   []FolderSummary   `json:"folders,omitempty"`
-	Documents []DocumentSummary `json:"documents,omitempty"`
-	Cards     []CardSummary     `json:"cards,omitempty"`
+	ProjectCheck *ProjectCheck     `json:"project_check,omitempty"`
+	Path         string            `json:"path"`
+	Folders      []FolderSummary   `json:"folders,omitempty"`
+	Documents    []DocumentSummary `json:"documents,omitempty"`
+	Cards        []CardSummary     `json:"cards,omitempty"`
 
 	// Legacy fields remain during the reader-navigation migration.
 	Mounts   []Mount          `json:"mounts,omitempty"`
@@ -124,8 +125,9 @@ type ListResult struct {
 }
 
 type ConceptResult struct {
-	Concept Concept      `json:"concept"`
-	Receipt *EditReceipt `json:"receipt,omitempty"`
+	ProjectCheck *ProjectCheck `json:"project_check,omitempty"`
+	Concept      Concept       `json:"concept"`
+	Receipt      *EditReceipt  `json:"receipt,omitempty"`
 }
 
 type Directory struct {
@@ -139,6 +141,7 @@ type DirectoryResult struct {
 }
 
 type SearchResults struct {
+	ProjectCheck  *ProjectCheck               `json:"project_check,omitempty"`
 	ProjectIssues []remotesource.ProjectIssue `json:"project_issues,omitempty"`
 	Selection     *ReviewSelection            `json:"selection,omitempty"`
 	Path          string                      `json:"path"`
@@ -147,6 +150,7 @@ type SearchResults struct {
 }
 
 type ContextPack struct {
+	ProjectCheck  *ProjectCheck               `json:"project_check,omitempty"`
 	ProjectIssues []remotesource.ProjectIssue `json:"project_issues,omitempty"`
 	EvaluatedAt   string                      `json:"evaluated_at"`
 	View          string                      `json:"view,omitempty"`
@@ -186,14 +190,16 @@ type GraphEdge struct {
 }
 
 type GraphResult struct {
-	Path    string            `json:"path"`
-	Nodes   []GraphNode       `json:"nodes"`
-	Edges   []GraphEdge       `json:"edges"`
-	Omitted []OmittedItem     `json:"omitted,omitempty"`
-	Issues  []ValidationIssue `json:"issues,omitempty"`
+	ProjectCheck *ProjectCheck     `json:"project_check,omitempty"`
+	Path         string            `json:"path"`
+	Nodes        []GraphNode       `json:"nodes"`
+	Edges        []GraphEdge       `json:"edges"`
+	Omitted      []OmittedItem     `json:"omitted,omitempty"`
+	Issues       []ValidationIssue `json:"issues,omitempty"`
 }
 
 type ValidationResult struct {
+	ProjectCheck      *ProjectCheck                 `json:"project_check,omitempty"`
 	Materials         map[string]MaterialAssessment `json:"materials,omitempty"`
 	Path              string                        `json:"path"`
 	Valid             bool                          `json:"valid"`
@@ -237,8 +243,9 @@ type UnmountResult struct {
 }
 
 type MountListResult struct {
-	Project *remotesource.ProjectDetail `json:"project,omitempty"`
-	Mounts  []Mount                     `json:"mounts"`
+	ProjectCheck *ProjectCheck               `json:"project_check,omitempty"`
+	Project      *remotesource.ProjectDetail `json:"project,omitempty"`
+	Mounts       []Mount                     `json:"mounts"`
 }
 
 type SourceStatus = vfs.SourceStatus
@@ -252,6 +259,7 @@ type RefreshResult struct {
 }
 
 type SummaryResult struct {
+	ProjectCheck *ProjectCheck               `json:"project_check,omitempty"`
 	Project      *remotesource.ProjectDetail `json:"project,omitempty"`
 	Workspace    WorkspaceSummary            `json:"workspace"`
 	Knowledge    []CardSummary               `json:"knowledge"`
@@ -259,6 +267,14 @@ type SummaryResult struct {
 	Sources      []Mount                     `json:"sources"`
 	Health       []HealthSummary             `json:"health"`
 	NextCommands []string                    `json:"next_commands"`
+}
+
+// ProjectCheck describes the limits of a result independently of document validity.
+type ProjectCheck struct {
+	Scope          string `json:"scope"`
+	RequiredAccess string `json:"required_access"`
+	Code           string `json:"code,omitempty"`
+	Message        string `json:"message"`
 }
 
 type WorkspaceSummary struct {
@@ -275,7 +291,8 @@ type HealthSummary struct {
 }
 
 type StatResult struct {
-	Card CardSummary `json:"card"`
+	ProjectCheck *ProjectCheck `json:"project_check,omitempty"`
+	Card         CardSummary   `json:"card"`
 }
 
 type ViewListResult struct {

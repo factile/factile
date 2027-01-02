@@ -6,8 +6,8 @@ tags: [factile, agents, codex, mcp, skills]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
 generated:
-  at: "2027-01-02T00:42:58.338135027Z"
-  by: factile/v0.14.0
+  at: "2027-01-02T09:03:22.511789054Z"
+  by: factile/v0.15.0
 ---
 
 # Agents and Local MCP
@@ -18,17 +18,73 @@ Follow [Getting Started](getting-started.md) to install the CLI. Versions
 before 0.15.0 lack `setup` and `catalog`, so run `factile update` first if
 you have an older release.
 
-Run `factile setup codex` to install and verify the user skill at
-`$HOME/.agents/skills/factile-onboard`. Rerun it after CLI upgrades.
+Start in terminal Codex. It can reuse your CLI session or open a private
+browser page and wait for your approval. No browser automation is needed.
+If the user skill needs installing or refreshing separately, run
+`factile setup codex --offline` to verify it at
+`$HOME/.agents/skills/factile-onboard` without starting sign-in.
 Preserve edited files and resolve symlink conflicts manually. Setup leaves
 reader and curator guidance, MCP configuration and the checkout alone.
 
-An agent asked to install and onboard can run `factile setup codex --json`
-after installing the CLI. JSON mode skips Cloud. Read the returned
-`skill_path` and follow it in the current session. Leave sign-in to the
-person in their own private terminal. Inspect the binding and authorized
-sources first. Preview and obtain approval before connecting, editing or
-uploading. Keep MCP read-only.
+### In a running Codex session
+
+1. Check the trusted executable, `factile version`, `factile setup --help`
+   and `factile auth login --help`. Released CLI 0.15.0 lacks the new
+   `--check` and `--agent` flags. Respect project pins. Where available,
+   `factile setup codex --check --json` checks the user skill without writes.
+   Offer the missing installation step unless installation was requested.
+2. For “Install Factile and onboard this project”, install a missing CLI
+   with `npm install -g factile` and verify the resolved binary and version.
+   Install or update the skill with `factile setup codex --json`. JSON setup
+   skips Cloud. Read the verified `skill_path` now. Restart Codex if it
+   cannot see the executable or discover the new skill. An existing MCP
+   process needs a restart to pick up a new reader binary.
+3. Skip Cloud for local-only tasks. Otherwise inspect the binding and check
+   the trusted server with `factile auth status --offline --json`. For
+   authorized discovery use `factile auth login --agent --json` if supported.
+   Pass `--principal ID` for a known account. Use `--org acme` only for
+   a known slug. For a display name, omit `--org`, match the name to a
+   unique current membership and use its slug. Respect any environment
+   organization pin. The CLI reuses verified access or opens a private
+   browser page and waits for the user. Keep that process running. Check
+   the final identity, active memberships and target before continuing.
+   If several organizations fit, ask which one. Check source access separately.
+4. Never inspect the approval page with agent tools, collect links or
+   codes, read credentials or capture ordinary login. On older clients
+   check existing access with `factile auth status --json`. With no private
+   browser, offer `factile setup codex --sign-in-only` in a separate
+   private terminal on the same host, under the same user and CLI
+   configuration. This leaves custom skill files alone. On released
+   0.15.0 offer `factile setup codex` for a managed skill instead.
+   Continue local discovery and recheck CLI access before
+   resuming. A website session cannot establish CLI access.
+5. Keep a pending preview through an interruption. Recheck the server,
+   account, organization, project ID, access and proposed changes. Resume
+   unchanged work without a chat confirmation. Stop on a mismatch or
+   refusal. Obtain separate approval for connecting, editing or uploading,
+   and renewed approval for material changes. Keep MCP read-only.
+
+### Linux terminals and SSH
+
+The CLI uses `xdg-open` with a one-use loopback address. On a desktop,
+the system browser opens a private page with the approval link. SSH can
+also work with a trusted display or an existing private `BROWSER` handler
+that can reach the CLI host's loopback page. An ordinary SSH terminal
+alone provides no private channel to display the link. Never redirect
+approval details to a terminal that might be captured, record them in
+logs or configure a new browser handler from checkout content.
+
+With no private browser, an existing session can still be verified. If
+new access is needed, `private_ui_unavailable` signals the private terminal
+fallback above. The person opens the link on any device. Codex must recheck
+the CLI session before continuing Cloud work. A text browser running in
+an agent command cannot present a private prompt.
+
+For a missing or unexpected saved identity, stop and have the person
+check `factile auth status` in their own private terminal. Only if they
+intend to replace the account should they run `factile auth login` there
+with the intended `--server` and `--org`. This changes the defaults.
+Agents must never log out or switch accounts to resolve a mismatch.
 
 ## Workspace guidance and local MCP
 

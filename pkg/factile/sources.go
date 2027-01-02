@@ -210,15 +210,21 @@ func contextOrigin(mount vfs.Mount) map[string]string {
 			origin["bundle_link_id"] = src.BundleLinkID
 			origin["knowledge_base_id"] = src.KnowledgeBaseID
 			origin["state"] = "approved_snapshot"
-		} else if mount.Kind == vfs.SourceKindLocal {
-			origin["state"] = "local_checkout"
-			if checkout := mount.LocalCheckout; checkout != nil {
-				if checkout.ObservedRevision != "" {
-					origin["checkout_revision"] = checkout.ObservedRevision
-				}
-				if checkout.Dirty != nil && *checkout.Dirty {
-					origin["state"] = "unpublished_changes"
-				}
+		}
+	}
+	if checkout := mount.LocalCheckout; checkout != nil {
+		origin["state"] = "local_checkout"
+		if checkout.ObservedRevision != "" {
+			origin["checkout_revision"] = checkout.ObservedRevision
+		}
+		if checkout.Dirty != nil && *checkout.Dirty {
+			origin["state"] = "unpublished_changes"
+		}
+		if checkout.Export != "" {
+			origin["state"] = "export_" + checkout.Export
+			if checkout.Export != "verified" {
+				origin["declared_revision"] = mount.Revision
+				delete(origin, "revision")
 			}
 		}
 	}

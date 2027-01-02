@@ -6,27 +6,31 @@ tags: [factile, cli, getting-started]
 legacy_metadata:
   timestamp: "2026-07-21T00:00:00+02:00"
 generated:
-  at: "2027-01-01T22:31:26.079630849Z"
-  by: factile/v0.14.0
+  at: "2027-01-02T09:03:22.582875128Z"
+  by: factile/v0.15.0
 ---
 
 # Getting Started
 
 ## Start with Codex
 
-Install Factile and set up Codex in your own terminal.
+In Codex, ask **“Install Factile and onboard this project.”** If the host
+cannot install or discover Factile, run this once in a private terminal.
 
 ```bash
-npm install -g factile && factile setup codex
+npm install -g factile && factile setup codex --offline
 ```
 
-Already installed? Run `factile setup codex`. If you're on a version before
-0.15.0, run `factile update` first to get `setup` and `catalog`. Rerun setup
-after upgrades to refresh the skill.
+To add or refresh the skill alone, run `factile setup codex --offline`.
+Versions before 0.15.0 need an upgrade for `setup` and `catalog`.
 
-Setup offers to sign you in to Factile Cloud for team discovery if needed.
-Approve in a browser on any device and keep the link and code private.
-Use `factile setup codex --offline` to skip Cloud.
+Terminal Codex reuses your CLI access or asks you to approve in your
+browser. It waits and checks your account automatically. Linux uses
+`xdg-open`. Over SSH, new sign-in needs a private browser that can reach
+the CLI host's loopback page. If that is unavailable, run
+`factile setup codex --sign-in-only` in your private terminal on that host.
+On released 0.15.0 use `factile setup codex` for a managed skill instead.
+Follow the link on any device. Never paste codes or login output into chat.
 
 Open Codex in a project and say **“Onboard this project to Factile.”**
 For a checkout with a reviewed `factile.project.toml`, say

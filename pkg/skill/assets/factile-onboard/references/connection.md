@@ -2,49 +2,120 @@
 
 ## Choose the smallest change
 
-Use the correct organization and compare **Library** → **Add to project**
-with **Projects** → **Edit project** or **New project**. Check organization
-and team defaults before adding anything. For each knowledge base record
-**Uses** or **Maintains**, **Required** and **Follow approved** or **Pin
-version**. Use Maintains only for a confirmed responsibility. Prefer following
-approved updates unless compatibility requires a specific revision. Record why
-a pin exists and who rechecks it. Flag conflicting defaults or local paths.
+Use `factile project setup ORG/SLUG --input - --json` with one private JSON
+request. Add `--workspace /exact/root` only to include connection. Omit it
+for a project without a checkout. These are separate fictional examples.
 
-Preview the audience too. Leaving teams empty can expose a project to the
-organization. Repository entries are optional. Preserve existing restrictions.
-If a source is unavailable, report the blocking decision to the authorized
-owner. Do not relax access or make required knowledge optional to pass a check.
+```json
+{"project_id":"project_123"}
+```
+
+```json
+{"create":{"title":"Forecast","description":"Delivery planning","group_ids":[]},"add":[{"knowledge_base_id":"kb_1","relation":"uses","policy":"follow","required":true}]}
+```
+
+Use IDs from the confirmed organization. Either request can include `add`.
+Review current selections, team and organization defaults, links, revisions
+and local paths first. Empty `group_ids` shares project metadata across the
+organization. Preview this explicitly. Preserve all existing restrictions.
+Use `maintains` only for confirmed responsibility. Prefer `follow` unless
+compatibility requires `pin`. A pin requests today's link revisions. If
+an older pin or inherited choice conflicts, ask the owner to review it.
+Leave the existing selection intact. Record why and who rechecks it.
+
+After explicit approval repeat the same command and input with
+`--apply <approval>` from that preview. Verify the returned ID, selections,
+diff, status and actual reads. On interruption retry the same approved input
+to check the receipt. If facts changed, review a fresh preview by stable ID.
+Never delete a saved project to undo a local failure.
+
+Members can select an allowed project. Writes require a direct human owner
+or administrator with `factile.read` and `factile.publish`. For a blocked
+change give that person the returned link, missing authority and exact
+approved change. On older clients open the trusted Cloud application.
+Production uses `https://factile.com/app/orgs/ORG/projects` for **New project**
+and `https://factile.com/app/orgs/ORG/projects/SLUG` for **Edit project**.
+For other deployments use their configured Cloud location. Recheck the
+resulting ID and selections before connecting.
+For missing source access ask its owner to check eligibility and publication.
+Never relax access, change grants or weaken a requirement to pass a check.
 
 ## Join from a trusted checkout
 
-Substitute the checkout's trusted executable where appropriate. Check the
-CLI version, the intended server and the project name and stable ID. Let
-each person sign in privately. Recheck `factile auth status --json` and
-membership before connecting. Stop on mismatched identity, missing permission,
-ambiguous root or a conflicting binding. Preview the target and affected files
-and obtain explicit approval. Use `--quiet --json` together for agent-driven
-connections to prevent an expired session from starting device login. If
-authentication fails, leave sign-in to the person in a private terminal.
+**For the person sharing.** A clone omits an untracked binding. Compare
+everyone who can read the repository with the project's allowed audience.
+Privately preview the exact contents of `factile.project.toml` and the diff
+for any instructions. This fictional example shows the only two fields.
 
-| Starting state | Authorized action from the exact root |
-| --- | --- |
-| No project binding | Use the project page's name with `factile --workspace . connect org/project --quiet --json`. |
-| Binding already present, including a fresh clone | Use `factile --workspace . connect --quiet --json` without a name. Never replace a binding to resolve a mismatch. |
-| Local only or online access unavailable | Keep using approved local sources where possible. Report the untested connection. Do not bypass a failed access check with cached files. |
+```toml
+[project]
+name = "acme/forecast"
+id = "project_123"
+```
+
+Offer a Git change only if every recipient may see that identity and all
+included content. Review the workspace, root bundle, mount requirements and
+agent instructions too. Explain any effect on signed-out local reads.
+If the audience is broader or unknown, keep the binding local and offer
+an authorized private project link instead. Exclude private paths, personal
+defaults, credentials, snapshots and `.factile/` from the handoff. Committing,
+pushing and publishing need separate decisions.
+
+**For the teammate.** Identify the exact checkout and its own instructions.
+Do not fall back to a parent or sibling. Name missing inputs, their impact,
+how to obtain them and what can wait. Never repin or copy the owner's layout.
+
+Even a local path in a bound workspace can trigger online access checks.
+For local-only work, read independently permitted files directly or use
+`factile --okf-bundle docs read /path --json` with the actual local bundle
+and document path. This skips mounts and project checks. Defer connected
+commands, doctor and host probes until online access is authorized.
+
+- To read a shared guide, confirm the organization, project and readable
+  selection. Explain what it covers. No component checkouts are needed.
+- For a component check, verify its checkout, released reader and any
+  required read-only export against the component's pinned revision.
+- For a full workspace, follow its guide for required checkouts, shared
+  practices, exports and launcher. Defer unrelated setup for a smaller task.
+
+**Join only where needed.** Reuse a working connection. For authorized
+online work, use the skill's account check (`factile auth login --agent --json`
+with `--org ORG` when known) and the teammate's own active membership.
+Verify the trusted server independently of the link. Match the catalog
+name and stable ID to the intended project. If a link provides only a slug,
+confirm the catalog identity in the preview. Stop on ambiguity, mismatch
+or missing access. Preview the exact root, files, online checks and cache
+effects. Obtain explicit approval before connecting.
+
+- **Reviewed binding in a fresh clone.** From the exact root run
+  `factile --workspace . connect --quiet --json` without a name. This checks
+  the binding's ID and avoids interactive login. Never replace a conflict.
+- **Private link without a binding.** Preview
+  `factile --workspace . project setup ORG/SLUG --input - --json`.
+  Supply only the expected ID on stdin, for example
+  `{"project_id":"project_123"}`. Require `action: select` with no catalog
+  changes. Review the audience, selection, ID and checkout effects. After
+  approval repeat the same input with
+  `factile --workspace . project setup ORG/SLUG --input - --apply <approval> --json`
+  using that preview's `approval` value. This connects the checkout. Check
+  the verified and connected IDs. If the slug now points elsewhere, stop.
+- **Older CLI or server without this preview.** Use a separately reviewed
+  binding with both name and ID as above or defer connection until supported.
+  Never connect by slug alone.
+- **Local only or access unavailable.** Continue with permitted local files.
+  Mark the connection unverified. Never substitute cached or lookalike local
+  content for an inaccessible source.
 
 A first connection can create a local docs bundle, manifests, ignore rule
 and Codex reader files. Inspect occupied paths before applying. If existing
 docs conflict, offer a separate empty workspace or a separately reviewed
 local setup. An existing workspace retains its layout. Check the diff and
-untracked files. For Git handoff include the reviewed workspace, root bundle,
-necessary mount inputs or provisioning instructions, agent setup and
-`factile.project.toml` (project name and ID). Check whether that identity
-can travel to this audience. Exclude `.factile/`, credentials and private
-snapshots. Use the normal repository review process.
+untracked files against the preview.
 
-Inspect `factile --workspace . status --json` including `health`,
-`project.project`, `project.sources` and `project.issues`. Compare effective
-mounts, source URIs, links, policies and revisions against the agreed selection.
+**Verify the result.** Inspect `factile --workspace . status --json`. Check
+`health` and any `project_check` limits. A local result alone cannot verify
+project access. Compare `project.project`, `project.sources`, `project.issues`,
+effective mounts, source URIs, links, policies and revisions with the preview.
 A complete project can have missing optional sources. On `project_incomplete`
 check required access, publication and pins with the maintainer. Keep hidden
 sources private. Recheck before relying on affected answers. Use
@@ -58,7 +129,8 @@ Check the actual host executable, workspace and effective MCP settings before
 starting a trusted host. Use `factile skill doctor codex --json` for standard
 Codex setup. Preserve custom settings and suggest a reviewed integration using
 `factile mcp serve --stdio --read-only` where missing. Restart the host from
-that root and verify an actual read. On `project_revision_changed` compare the
+that root. Check the MCP version against the selected CLI and verify an
+actual read of the task evidence. On `project_revision_changed` compare the
 change, use `factile_refresh` on the indicated mount and reread affected paths.
 
 ## Route the smallest useful contribution

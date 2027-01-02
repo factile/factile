@@ -85,6 +85,18 @@ func TestCatalogWithoutWorkspace(t *testing.T) {
 	}
 }
 
+func TestCatalogHelpExplainsPrivateSignIn(t *testing.T) {
+	var out, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"catalog", "--help"}, strings.NewReader(""), &out, &stderr); code != 0 {
+		t.Fatal(code, stderr.String())
+	}
+	for _, hint := range []string{"factile auth login --agent --org acme --json", "private_ui_unavailable", "factile setup codex --sign-in-only", "factile project setup --help"} {
+		if !strings.Contains(out.String(), hint) {
+			t.Fatalf("missing %q in %s", hint, out.String())
+		}
+	}
+}
+
 func TestCatalogFailuresAreNotEmpty(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

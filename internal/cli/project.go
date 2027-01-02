@@ -22,17 +22,30 @@ import (
 
 const connectUsage = `factile connect [organization/project] [--no-browser] [--json]
 
-Connect the current directory or --workspace directory. A new workspace gets a
-local docs bundle and read-only Codex integration. Existing setup is preserved.
-Track factile.project.toml with the workspace. Run factile connect after cloning.
-Only the project name and stable ID travel with the checkout.
+Connect a checkout, preserving existing setup. A new workspace gets local
+docs and read-only Codex integration. Use your own Factile session or
+FACTILE_SERVER and FACTILE_TOKEN. Use --no-browser only in a private terminal.
 
-Uses your Factile session or FACTILE_SERVER and FACTILE_TOKEN. Interactive
-sessions can sign in. Use --no-browser to request a device code in a terminal
-without a browser. Project reads check access online and follow the current
-selection. Run factile status to inspect revisions, pins and missing sources.
-In an ongoing MCP session, factile_refresh acknowledges a changed project
-revision. Re-read any affected evidence before continuing.`
+Share a reviewed factile.project.toml only if every repository reader may see
+the project name and stable ID. Otherwise send the project link privately to
+authorized teammates. Never share .factile/, caches, credentials or personal
+settings.
+
+From the reviewed checkout root with a binding, ask Codex
+"Get me started with this project." Or, after approval, run
+  factile --workspace . connect --quiet --json
+Without a binding, preview with the confirmed ID on stdin, for example
+{"project_id":"project_123"}. Use the trusted organization and project slugs.
+  factile --workspace . project setup ORG/SLUG --input - --json
+After approval, repeat with the same input and --apply <approval> using
+the value returned in the preview.
+If unsupported, obtain a reviewed binding or defer connection. A slug
+alone cannot verify the intended project ID.
+
+Protected reads check access online. For offline work, read independently
+permitted local files directly or use --okf-bundle. Run factile status to
+inspect revisions, pins and missing sources. In MCP, use factile_refresh
+after a revision change and re-read affected evidence.`
 
 const proposeUsage = `factile propose <document-path> --link <bundle-link-id> --rev <source-revision> --channel <name|@revision> --reason <text> --evidence <text> --body <file|-> [--json]
 
@@ -100,7 +113,7 @@ func runConnect(ctx context.Context, args []string, global globals, stdout, stde
 	}
 	if ref == nil {
 		if name == "" {
-			return 0, factile.NewError(factile.ErrInvalidWorkspace, "No factile.project.toml found. Run factile connect organization/project first.")
+			return 0, factile.NewError(factile.ErrInvalidWorkspace, "No factile.project.toml found. Check the checkout root. Use a reviewed binding or select by stable project ID. See factile project setup --help.")
 		}
 		ref = &vfs.ProjectReference{Name: name}
 	} else if name != "" && ref.Name != name {
@@ -122,40 +135,9 @@ func runConnect(ctx context.Context, args []string, global globals, stdout, stde
 	if err != nil {
 		return 0, err
 	}
-	if err := factile.CheckProjectCoverage(detail); err != nil {
-		return 0, err
-	}
-	// Do not reconcile an existing workspace or rewrite custom agent setup.
-	var reader *skill.RepoInstallPlan
-	if canInstallReader(dir) {
-		plan, err := skill.PrepareRepoInstallAt(dir, skill.InstallOptions{Mode: skill.ModeReader, Scope: "repo"})
-		if err != nil {
-			return 0, err
-		}
-		reader = &plan
-	}
-	ws := factile.NewWorkspace(factile.WorkspaceOptions{Workspace: dir})
-	var result remotesource.ProjectDetail
-	if _, statErr := os.Lstat(vfs.ManifestPath(dir)); os.IsNotExist(statErr) {
-		result, err = connectNewWorkspace(ctx, dir, session, detail)
-	} else if statErr != nil {
-		return 0, statErr
-	} else {
-		result, err = ws.Connect(ctx, session, detail)
-	}
+	result, agent, err := connectVerifiedProject(ctx, dir, session, detail)
 	if err != nil {
 		return 0, err
-	}
-	if reader != nil {
-		if _, err := skill.ApplyRepoInstall(*reader); err != nil {
-			return 0, err
-		}
-	}
-	_ = ws.Remember()
-	intent := skill.InspectRepoInstall(dir)
-	agent := "unconfigured"
-	if intent.MCPCurrent {
-		agent = intent.Mode
 	}
 	if global.structuredOutput() {
 		return writeResult(stdout, global, struct {
@@ -178,19 +160,58 @@ func runConnect(ctx context.Context, args []string, global globals, stdout, stde
 	return 0, nil
 }
 
+func connectVerifiedProject(ctx context.Context, dir string, session *remotesource.Client, detail remotesource.ProjectDetail) (remotesource.ProjectDetail, string, error) {
+	var result remotesource.ProjectDetail
+	if err := factile.CheckProjectCoverage(detail); err != nil {
+		return result, "", err
+	}
+	// Do not reconcile an existing workspace or rewrite custom agent setup.
+	var reader *skill.RepoInstallPlan
+	if canInstallReader(dir) {
+		plan, err := skill.PrepareRepoInstallAt(dir, skill.InstallOptions{Mode: skill.ModeReader, Scope: "repo"})
+		if err != nil {
+			return result, "", err
+		}
+		reader = &plan
+	}
+	ws := factile.NewWorkspace(factile.WorkspaceOptions{Workspace: dir})
+	var err error
+	if _, statErr := os.Lstat(vfs.ManifestPath(dir)); os.IsNotExist(statErr) {
+		result, err = connectNewWorkspace(ctx, dir, session, detail)
+	} else if statErr != nil {
+		return result, "", statErr
+	} else {
+		result, err = ws.Connect(ctx, session, detail)
+	}
+	if err != nil {
+		return result, "", err
+	}
+	if reader != nil {
+		if _, err := skill.ApplyRepoInstall(*reader); err != nil {
+			return result, "", err
+		}
+	}
+	_ = ws.Remember()
+	intent := skill.InspectRepoInstall(dir)
+	agent := "unconfigured"
+	if intent.MCPCurrent {
+		agent = intent.Mode
+	}
+	return result, agent, nil
+}
+
 func connectNewWorkspace(ctx context.Context, dir string, client *remotesource.Client, detail remotesource.ProjectDetail) (remotesource.ProjectDetail, error) {
 	var empty remotesource.ProjectDetail
 	plan, err := bootstrap.Prepare(bootstrap.Options{Workspace: dir, Agent: bootstrap.AgentNone})
 	if err != nil {
 		return empty, err
 	}
-	temp, err := os.MkdirTemp(dir, ".factile-connect-*")
+	stage, err := factile.NewProjectStage(dir)
 	if err != nil {
 		return empty, err
 	}
-	defer os.RemoveAll(temp)
+	defer os.RemoveAll(stage.WorkspaceDir)
 	target := vfs.WorkspaceContext{WorkspaceDir: dir, RootBundleDir: filepath.Join(dir, plan.RootBundlePath), StateDir: filepath.Join(dir, vfs.StateDirname)}
-	stage := vfs.WorkspaceContext{WorkspaceDir: temp, StateDir: filepath.Join(temp, vfs.StateDirname)}
 	result, err := factile.StageProject(ctx, target, stage, client, detail)
 	if err != nil {
 		return empty, err
@@ -198,13 +219,13 @@ func connectNewWorkspace(ctx context.Context, dir string, client *remotesource.C
 	if _, err := bootstrap.Apply(ctx, plan); err != nil {
 		return empty, err
 	}
+	if err := vfs.BindProject(target, detail.Reference()); err != nil {
+		return empty, err
+	}
 	// Reuse the warm cache only when it cannot replace existing state.
 	// A subsequent read can always rebuild it from the authorized project.
 	if _, err := os.Lstat(target.StateDir); os.IsNotExist(err) {
 		_ = os.Rename(stage.StateDir, target.StateDir)
-	}
-	if err := vfs.BindProject(target, detail.Reference()); err != nil {
-		return empty, err
 	}
 	return result, nil
 }

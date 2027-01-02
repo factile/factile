@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	clirender "github.com/factile/factile/internal/cli/render"
@@ -20,6 +21,7 @@ Manage authentication to Factile Cloud (OAuth 2.0 Device Authorization Flow).
 
 Subcommands:
   factile auth login [--server <url>] [--org <slug>] [--no-browser] [--json]
+  factile auth login --agent --json [--org <slug>] [--principal <id>]
   factile auth status [--server <url>] [--offline] [--json]
   factile auth logout [--server <url>] [--json]
 
@@ -31,8 +33,25 @@ For CI/headless pipelines, set FACTILE_TOKEN (and optionally FACTILE_SERVER and
 FACTILE_ORGANIZATION_ID). Local and Git workspaces never require login.`
 
 	authLoginUsage = `factile auth login [--server <url>] [--org <slug>] [--no-browser] [--json]
+factile auth login --agent --json [--server <url>] [--org <slug>] [--principal <id>]
 
-Sign in to Factile Cloud using the OAuth 2.0 Device Authorization Flow.`
+Sign in to Factile Cloud using the OAuth 2.0 Device Authorization Flow.
+Ordinary login prints private approval details to stderr even with --json.
+
+Agents must use --agent --json. This reuses verified access or opens one
+private approval page in the user's browser and waits. Only the person
+can approve. No approval details go to the terminal. --principal
+checks an expected human ID and --org checks membership without changing
+the saved organization or default server. For a display name, omit --org,
+match it to current memberships and ask only if the choice is ambiguous.
+
+Linux terminal Codex uses xdg-open. No browser automation is needed. Over
+SSH an existing private BROWSER handler must reach the CLI's loopback page
+if there is no display. With no private UI, existing access still works.
+On private_ui_unavailable, offer factile setup codex --sign-in-only in the
+person's own private terminal on the same host and continue local discovery.
+On account_mismatch, stop. Only the person can decide to switch accounts.
+Never request a link, code or login output. Sign-in authorizes no project edits.`
 
 	authStatusUsage = `factile auth status [--server <url>] [--offline] [--json]
 
@@ -44,7 +63,7 @@ Revoke the active CLI session server-side and delete local stored credentials.`
 )
 
 var newCloudAuthClient = cloudauth.NewDefaultClient
-var openAuthBrowser = cloudauth.OpenBrowser
+var organizationSlug = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,98}[a-z0-9])?$`)
 
 func runAuth(ctx context.Context, args []string, global globals, stdout io.Writer, stderr io.Writer) (int, error) {
 	if len(args) == 0 || (len(args) == 1 && isHelpArg(args[0])) {
@@ -77,10 +96,14 @@ func runAuthLogin(ctx context.Context, args []string, global globals, stdout io.
 	server := fs.String("server", "", "")
 	org := fs.String("org", "", "")
 	noBrowser := fs.Bool("no-browser", false, "")
+	agent := fs.Bool("agent", false, "")
+	principal := fs.String("principal", "", "")
 	ordered, orderErr := reorderFlags(args[1:], map[string]bool{
 		"--server":     true,
 		"--org":        true,
 		"--no-browser": false,
+		"--agent":      false,
+		"--principal":  true,
 	})
 	if orderErr != nil {
 		return 2, factile.NewError(factile.ErrInvalidPath, orderErr.Error())
@@ -88,8 +111,24 @@ func runAuthLogin(ctx context.Context, args []string, global globals, stdout io.
 	if err := fs.Parse(ordered); err != nil {
 		return 2, factile.NewError(factile.ErrInvalidPath, err.Error())
 	}
-	if fs.NArg() != 0 {
+	if fs.NArg() != 0 || (*agent && (!global.structuredOutput() || *noBrowser)) || (!*agent && *principal != "") {
 		return usage(global, stdout, authLoginUsage)
+	}
+	if *agent {
+		var invalidOrg bool
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "org" && !organizationSlug.MatchString(*org) {
+				invalidOrg = true
+			}
+		})
+		if invalidOrg {
+			return 2, factile.NewError(factile.ErrValidationFailed, "Expected an organization slug for --org. For a display name, omit --org and match the returned memberships.")
+		}
+		result, err := agentSignIn(ctx, *server, *org, *principal)
+		if err != nil {
+			return 0, err
+		}
+		return writeResult(stdout, global, result)
 	}
 	client, err := newCloudAuthClient()
 	if err != nil {
@@ -271,7 +310,7 @@ func loginPrompt(global globals, stdout, stderr io.Writer, noBrowser bool) func(
 		}
 		disableBrowser := noBrowser || strings.TrimSpace(os.Getenv("FACTILE_NO_BROWSER")) != "" || !clirender.IsTerminal(stdout)
 		if !disableBrowser {
-			_ = openAuthBrowser(targetURL)
+			_ = cloudauth.OpenBrowser(targetURL)
 		}
 	}
 }

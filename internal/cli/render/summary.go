@@ -28,6 +28,11 @@ func (r *Renderer) RenderSummary(w io.Writer, result factile.SummaryResult) erro
 			return err
 		}
 	}
+	if check := result.ProjectCheck; check != nil {
+		if _, err := fmt.Fprintf(w, "  Scope: %s. Required access: %s. %s\n", check.Scope, check.RequiredAccess, check.Message); err != nil {
+			return err
+		}
+	}
 	if err := r.renderSummaryKnowledge(w, result.Knowledge); err != nil {
 		return err
 	}
@@ -141,6 +146,9 @@ func (r *Renderer) renderSummarySources(w io.Writer, sources []factile.Mount) er
 				observed = "unavailable"
 			}
 			detail := fmt.Sprintf("    Declared revision: %s · Checkout: %s", source.Revision, observed)
+			if checkout.Export != "" {
+				detail = fmt.Sprintf("    Declared revision: %s · Export: %s", source.Revision, checkout.Export)
+			}
 			if checkout.PinMatches != nil && !*checkout.PinMatches {
 				detail += " (mismatch)"
 			}

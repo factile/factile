@@ -30,9 +30,10 @@ const (
 )
 
 type projectFixture struct {
-	mode    atomic.Value
-	posts   atomic.Int32
-	fetches atomic.Int32
+	mode        atomic.Value
+	posts       atomic.Int32
+	fetches     atomic.Int32
+	pinRequests atomic.Int32
 }
 
 func newProjectFixture(t *testing.T) *projectFixture {
@@ -71,6 +72,11 @@ func newProjectFixture(t *testing.T) *projectFixture {
 		}
 		switch r.URL.Path {
 		case "/api/v1/catalog/projects/forecast":
+			if mode == "membership-lost" {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":{"code":"project_not_found","message":"Project not found."}}`)
+				return
+			}
 			detail := remotesource.ProjectDetail{OrganizationSlug: "acme", Sources: []vfs.ProjectSource{follow, pin}, Complete: true, Issues: []remotesource.ProjectIssue{}}
 			detail.Project.ID = "project_123"
 			detail.Project.Slug = "forecast"
@@ -82,6 +88,10 @@ func newProjectFixture(t *testing.T) *projectFixture {
 				detail.OrganizationSlug = "elsewhere"
 			case "removed":
 				detail.Sources = detail.Sources[1:]
+			case "optional-denied":
+				detail.Sources[1].Required = false
+			case "empty":
+				detail.Sources = nil
 			case "required", "optional":
 				detail.Complete = mode == "optional"
 				detail.Issues = append(detail.Issues, remotesource.ProjectIssue{Code: "knowledge_unavailable", Message: "Selected knowledge unavailable.", Required: mode == "required"})
@@ -101,6 +111,7 @@ func newProjectFixture(t *testing.T) *projectFixture {
 			query := r.URL.Query()
 			source := follow
 			if query.Get("source_uri") == pin.SourceURI {
+				f.pinRequests.Add(1)
 				source = pin
 			}
 			if query.Get("revision") != source.Revision || query.Get("source_uri") != source.SourceURI || query.Get("ref") != "" {
@@ -108,7 +119,7 @@ func newProjectFixture(t *testing.T) *projectFixture {
 				w.WriteHeader(400)
 				return
 			}
-			if mode == "pin-denied" && source == pin {
+			if (mode == "pin-denied" || mode == "optional-denied") && source == pin {
 				w.WriteHeader(403)
 				fmt.Fprint(w, `{"error":{"code":"permission_denied","message":"Source access revoked."}}`)
 				return
@@ -587,12 +598,14 @@ func TestConnectedMCPSession(t *testing.T) {
 		if err := dec.Decode(&reply); err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Contains(reply, []byte(want)) || bytes.Contains(reply, []byte(projectToken)) || (bytes.Contains(reply, []byte(`"error":`)) && bytes.Contains(reply, []byte("Confidential watermark"))) {
+		failed := bytes.Contains(reply, []byte(`"error":`))
+		if !bytes.Contains(reply, []byte(want)) || bytes.Contains(reply, []byte(projectToken)) || (failed && bytes.Contains(reply, []byte("Confidential watermark"))) || (want == "permission_denied" && !failed) {
 			t.Fatalf("%s expected %q, got %s", tool, want, reply)
 		}
 	}
 	rule := map[string]any{"path": rulePath}
 	call("factile_read", rule, "watermark rev1")
+	call("factile_validate", map[string]any{"path": "/overview"}, `"required_access":"unchecked"`)
 	call("factile_patch", rule, "source_read_only")
 	fixture.mode.Store("updated")
 	call("factile_read", rule, "project_revision_changed")
@@ -604,7 +617,23 @@ func TestConnectedMCPSession(t *testing.T) {
 	call("factile_read", map[string]any{"path": "#git/guide"}, "project_incomplete")
 	fixture.mode.Store("revoked")
 	call("factile_read", rule, "permission_denied")
+	call("factile_read", map[string]any{"path": "/overview"}, `"scope":"local"`)
+	call("factile_validate", map[string]any{"path": "/"}, `"required_access":"unknown"`)
+	call("factile_mounts", nil, `"scope":"local"`)
+	call("factile_search", map[string]any{"path": "/", "query": "watermark"}, "permission_denied")
+	call("factile_read", map[string]any{"path": "#rules/guide"}, "permission_denied")
+	call("factile_reference", rule, "permission_denied")
 	call("factile_context", map[string]any{"path": "/", "query": "watermark"}, "permission_denied")
+	// The long-running reader still knows the protected path without any disk cache.
+	if err := os.RemoveAll(filepath.Join(dir, ".factile", "cache", "remote")); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(dir, "docs/library/rules/guide.md"), "---\ntype: Guide\n---\nImpostor.\n")
+	call("factile_read", rule, "permission_denied")
+	writeCLITestFile(t, filepath.Join(dir, "factile.views.toml"), "[[views]]\nid = \"rules\"\npaths = [\"/library/rules\"]\n")
+	call("factile_validate", map[string]any{"path": "/"}, "permission_denied")
+	call("factile_validate", map[string]any{"path": "/", "view": "rules"}, "permission_denied")
+	call("factile_mounts", nil, "permission_denied")
 }
 
 func TestProjectReferenceSafetyAndLiveAccess(t *testing.T) {

@@ -21,6 +21,15 @@ var onboardAssets embed.FS
 // InstallOnboarding installs only the user-wide onboarding skill. Codex
 // discovers this directory independently of CODEX_HOME and repo integrations.
 func InstallOnboarding() (string, []FileChange, error) {
+	return onboarding(false)
+}
+
+// CheckOnboarding uses the same file and ownership checks without writing.
+func CheckOnboarding() (string, []FileChange, error) {
+	return onboarding(true)
+}
+
+func onboarding(check bool) (string, []FileChange, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", nil, factile.NewError(factile.ErrInvalidPath, "Codex setup requires an absolute home directory.")
@@ -30,13 +39,13 @@ func InstallOnboarding() (string, []FileChange, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	changes, err := installOnboarding(home, root, assets)
+	changes, err := installOnboarding(home, root, assets, check)
 	return filepath.Join(root, "SKILL.md"), changes, err
 }
 
 // Check every destination before writing. The receipt is written last so a
 // retry can accept both previous and current bytes after an interrupted upgrade.
-func installOnboarding(home, root string, assets fs.FS) ([]FileChange, error) {
+func installOnboarding(home, root string, assets fs.FS, check bool) ([]FileChange, error) {
 	receipt := filepath.Join(root, ".factile-onboard.json")
 	conflict := func(path string) error {
 		return factile.NewError(factile.ErrInvalidPath, "Codex setup needs manual review. Preserve or move aside the edited or unrecognized file at "+path+" before retrying.")
@@ -98,11 +107,29 @@ func installOnboarding(home, root string, assets fs.FS) ([]FileChange, error) {
 		if err := validateManagedPath(home, file.path, "Codex setup"); err != nil {
 			return nil, err
 		}
+		if check {
+			prepared, err := prepareRepoWrite(file.path, file.data, 0o644)
+			if err != nil {
+				return nil, err
+			}
+			action := prepared.action
+			switch action {
+			case "created":
+				action = "missing"
+			case "updated":
+				action = "outdated"
+			}
+			changes = append(changes, FileChange{Path: file.path, Action: action})
+			continue
+		}
 		change, err := writeFileIfChanged(file.path, file.data, 0o644)
 		if err != nil {
 			return nil, err
 		}
 		changes = append(changes, change)
+	}
+	if check {
+		return changes, nil
 	}
 	for _, file := range plan {
 		if err := validateManagedPath(home, file.path, "Codex setup"); err != nil {

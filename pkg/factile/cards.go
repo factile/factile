@@ -24,7 +24,7 @@ func (w *LocalWorkspace) Stat(ctx context.Context, inputPath string, opts StatOp
 	if err != nil {
 		return StatResult{}, err
 	}
-	return StatResult{Card: card}, nil
+	return StatResult{Card: card, ProjectCheck: w.projectCheck()}, nil
 }
 
 func (w *LocalWorkspace) listResult(ctx context.Context, path string, folders []FolderSummary, documents []DocumentSummary, opts ListOptions) (ListResult, error) {
@@ -33,9 +33,9 @@ func (w *LocalWorkspace) listResult(ctx context.Context, path string, folders []
 		if err != nil {
 			return ListResult{}, err
 		}
-		return ListResult{Path: path, Cards: cards}, nil
+		return ListResult{Path: path, Cards: cards, ProjectCheck: w.projectCheck()}, nil
 	}
-	return ListResult{Path: path, Folders: folders, Documents: documents}, nil
+	return ListResult{Path: path, Folders: folders, Documents: documents, ProjectCheck: w.projectCheck()}, nil
 }
 
 func (w *LocalWorkspace) cardsForList(ctx context.Context, folders []FolderSummary, documents []DocumentSummary) ([]CardSummary, error) {

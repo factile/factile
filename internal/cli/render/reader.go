@@ -8,7 +8,18 @@ import (
 	"github.com/factile/factile/pkg/factile"
 )
 
+func renderProjectCheck(w io.Writer, check *factile.ProjectCheck) error {
+	if check == nil {
+		return nil
+	}
+	_, err := fmt.Fprintln(w, check.Message)
+	return err
+}
+
 func (r *Renderer) RenderList(w io.Writer, result factile.ListResult) error {
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
+		return err
+	}
 	if _, err := fmt.Fprintln(w, r.path(result.Path)); err != nil {
 		return err
 	}
@@ -74,10 +85,16 @@ func (r *Renderer) RenderList(w io.Writer, result factile.ListResult) error {
 }
 
 func (r *Renderer) RenderStat(w io.Writer, result factile.StatResult) error {
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
+		return err
+	}
 	return r.renderCard(w, result.Card)
 }
 
 func (r *Renderer) RenderRead(w io.Writer, result factile.ConceptResult) error {
+	if err := renderProjectCheck(w, result.ProjectCheck); err != nil {
+		return err
+	}
 	concept := result.Concept
 	if _, err := fmt.Fprintln(w, r.path(concept.Path)); err != nil {
 		return err

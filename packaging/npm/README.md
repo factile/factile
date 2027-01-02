@@ -3,14 +3,19 @@
 This directory contains npm package templates and release helpers for the
 Factile CLI.
 
-Install Factile and set up Codex in your own terminal.
+Ask Codex to install Factile and onboard your project. If the host cannot
+install or find Factile, this terminal command sets up the CLI and skill.
 
 ```bash
-npm install -g factile && factile setup codex
+npm install -g factile && factile setup codex --offline
 ```
 
-For an existing installation, run `factile setup codex`. Versions before
-0.15.0 lack `setup` and `catalog`, so run `factile update` first.
+To add or refresh only the skill, run `factile setup codex --offline`.
+Codex can start private browser approval when Cloud access is needed.
+For SSH without a private browser, use `factile setup codex --sign-in-only`
+in your own private terminal on that host. Released 0.15.0 offers
+`factile setup codex` for a managed skill. Never share a code or output.
+Versions before 0.15.0 lack `setup` and `catalog`. Upgrade first.
 npm installs only the CLI. Keep setup out of package lifecycle hooks.
 
 Package roles:

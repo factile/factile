@@ -91,12 +91,12 @@ func (w *LocalWorkspace) List(ctx context.Context, inputPath string, opts ListOp
 	if err != nil {
 		return ListResult{}, err
 	}
+	if strings.TrimSpace(opts.View) != "" {
+		return w.listForView(ctx, normalized, opts)
+	}
 	w, err = w.forProject(ctx, normalized)
 	if err != nil {
 		return ListResult{}, err
-	}
-	if strings.TrimSpace(opts.View) != "" {
-		return w.listForView(ctx, normalized, opts)
 	}
 	mounts, err := w.mounts()
 	if err != nil {
@@ -191,15 +191,15 @@ func (w *LocalWorkspace) listLocalEntries(mount vfs.Mount, prefix string, folder
 }
 
 func (w *LocalWorkspace) listForView(ctx context.Context, normalized string, opts ListOptions) (ListResult, error) {
-	if _, target, err := w.resolveReadable(ctx, normalized); err == nil && target.Kind == TargetConcept {
-		return ListResult{}, errorf(ErrPathIsNotBundle, "Path is a concept, not a listable path: %s", target.Path)
-	}
 	scoped, err := w.scopeForView(ctx, normalized, opts.View)
 	if err != nil {
 		return ListResult{}, err
 	}
+	if target, err := vfs.Resolve(scoped.Mounts, normalized); err == nil && target.Kind == TargetConcept {
+		return ListResult{}, errorf(ErrPathIsNotBundle, "Path is a concept, not a listable path: %s", target.Path)
+	}
 	folders, documents := listEntriesFromScope(normalized, scoped)
-	return w.listResult(ctx, normalized, folders, documents, opts)
+	return scoped.workspace.listResult(ctx, normalized, folders, documents, opts)
 }
 
 func listEntriesFromScope(current string, scoped scopedSet) ([]FolderSummary, []DocumentSummary) {
@@ -240,6 +240,14 @@ func listEntriesFromScope(current string, scoped scopedSet) ([]FolderSummary, []
 }
 
 func (w *LocalWorkspace) Read(ctx context.Context, inputPath string, opts ReadOptions) (ConceptResult, error) {
+	normalized, err := vfs.NormalizePath(inputPath)
+	if err != nil {
+		return ConceptResult{}, NormalizeError(err)
+	}
+	w, err = w.forInspection(ctx, normalized)
+	if err != nil {
+		return ConceptResult{}, err
+	}
 	mounts, target, err := w.resolveReadable(ctx, inputPath)
 	if err != nil {
 		return ConceptResult{}, err
@@ -263,7 +271,10 @@ func (w *LocalWorkspace) Read(ctx context.Context, inputPath string, opts ReadOp
 		state := conceptReview(concept, at)
 		concept.ReviewState = &state
 	}
-	return ConceptResult{Concept: concept}, nil
+	if check := w.projectCheck(); check != nil && check.Scope == "local" {
+		concept.Origin = concept.origin
+	}
+	return ConceptResult{Concept: concept, ProjectCheck: w.projectCheck()}, nil
 }
 
 func (w *LocalWorkspace) Search(ctx context.Context, inputPath string, query string, opts SearchOptions) (SearchResults, error) {
@@ -315,7 +326,7 @@ func (w *LocalWorkspace) Search(ctx context.Context, inputPath string, query str
 			Snippet: item.Snippet,
 		})
 	}
-	return SearchResults{ProjectIssues: scope.ProjectIssues, Path: scope.Path, Query: query, Results: results, Selection: selection}, nil
+	return SearchResults{ProjectCheck: scope.workspace.projectCheck(), ProjectIssues: scope.ProjectIssues, Path: scope.Path, Query: query, Results: results, Selection: selection}, nil
 }
 
 func scoreScope(query string, concepts []scopedConcept) []searchpkg.Scored {
@@ -361,6 +372,7 @@ func (w *LocalWorkspace) Context(ctx context.Context, inputPath string, query st
 	if opts.Passages {
 		pack, err := passageContext(scope.Path, query, at, opts, scope.Concepts, scored)
 		pack.ProjectIssues = scope.ProjectIssues
+		pack.ProjectCheck = scope.workspace.projectCheck()
 		pack.Omitted = append(omitted, pack.Omitted...)
 		return pack, err
 	}
@@ -452,7 +464,7 @@ func (w *LocalWorkspace) Context(ctx context.Context, inputPath string, query st
 		concepts = append(concepts, concept)
 		summaries = append(summaries, item.Summary)
 	}
-	return ContextPack{ProjectIssues: scope.ProjectIssues, Path: scope.Path, Query: query, Concepts: concepts, Summaries: summaries, Omitted: omitted, View: opts.View, EvaluatedAt: at, Budget: ContextBudget{MaxTokens: opts.MaxTokens, UsedTokens: opts.MaxTokens - remaining, Estimator: "utf8_json_bytes/4"}}, nil
+	return ContextPack{ProjectCheck: scope.workspace.projectCheck(), ProjectIssues: scope.ProjectIssues, Path: scope.Path, Query: query, Concepts: concepts, Summaries: summaries, Omitted: omitted, View: opts.View, EvaluatedAt: at, Budget: ContextBudget{MaxTokens: opts.MaxTokens, UsedTokens: opts.MaxTokens - remaining, Estimator: "utf8_json_bytes/4"}}, nil
 }
 
 func passageContext(path, query, at string, opts ContextOptions, concepts []scopedConcept, scored []searchpkg.Scored) (ContextPack, error) {
@@ -496,13 +508,8 @@ func (w *LocalWorkspace) Graph(ctx context.Context, inputPath string, opts Graph
 	if err != nil {
 		return GraphResult{}, err
 	}
-	var target vfs.Target
-	targetResolved := false
-	_, resolved, err := w.resolveReadable(ctx, scope.Path)
-	if err == nil {
-		target = resolved
-		targetResolved = true
-	}
+	target, err := vfs.Resolve(scope.Mounts, scope.Path)
+	targetResolved := err == nil
 	allConcepts := scope.Concepts
 	viewID := strings.TrimSpace(opts.View)
 	linkMounts := scope.Mounts
@@ -583,7 +590,7 @@ func (w *LocalWorkspace) Graph(ctx context.Context, inputPath string, opts Graph
 		}
 		return edges[i].From < edges[j].From
 	})
-	return GraphResult{Path: scope.Path, Nodes: nodes, Edges: edges, Issues: issues}, nil
+	return GraphResult{ProjectCheck: scope.workspace.projectCheck(), Path: scope.Path, Nodes: nodes, Edges: edges, Issues: issues}, nil
 }
 
 func normalizeLinkDepth(depth int) (int, error) {
@@ -601,12 +608,33 @@ func (w *LocalWorkspace) Validate(ctx context.Context, inputPath string, opts Va
 	if err != nil {
 		return ValidationResult{}, NormalizeError(err)
 	}
+	var selected []string
 	if viewID := strings.TrimSpace(opts.View); viewID != "" {
 		if opts.MaterialSubmission {
 			return ValidationResult{}, NewError(ErrInvalidPath, "Select one Material path")
 		}
-		return w.validateViewScope(ctx, normalized, viewID)
+		_, selected, err = w.selectedViewPaths(normalized, viewID)
+		if err != nil {
+			return ValidationResult{}, err
+		}
 	}
+	if !opts.MaterialSubmission {
+		w, err = w.forInspection(ctx, normalized, selected...)
+		if err != nil {
+			return ValidationResult{}, err
+		}
+	}
+	var result ValidationResult
+	if selected != nil {
+		result, err = w.validateViewScope(ctx, normalized, selected)
+	} else {
+		result, err = w.validate(ctx, normalized, opts)
+	}
+	result.ProjectCheck = w.projectCheck()
+	return result, err
+}
+
+func (w *LocalWorkspace) validate(ctx context.Context, normalized string, opts ValidateOptions) (ValidationResult, error) {
 	metadataIssues, metadataBlocking, err := w.validateRootMetadata()
 	if err != nil {
 		return ValidationResult{}, err
@@ -757,14 +785,7 @@ func (w *LocalWorkspace) validateRootMetadata() ([]ValidationIssue, bool, error)
 	return issues, blocking, nil
 }
 
-func (w *LocalWorkspace) validateViewScope(ctx context.Context, inputPath string, viewID string) (ValidationResult, error) {
-	normalized, selectedPaths, err := w.selectedViewPaths(inputPath, viewID)
-	if err == nil {
-		w, err = w.forProject(ctx, normalized)
-	}
-	if err != nil {
-		return ValidationResult{}, err
-	}
+func (w *LocalWorkspace) validateViewScope(ctx context.Context, normalized string, selectedPaths []string) (ValidationResult, error) {
 	metadataIssues, blocking, err := w.validateRootMetadata()
 	if err != nil {
 		return ValidationResult{}, err
@@ -1211,7 +1232,7 @@ func (w *LocalWorkspace) Unmount(ctx context.Context, mountPath string, opts Unm
 }
 
 func (w *LocalWorkspace) ListMounts(ctx context.Context) (MountListResult, error) {
-	w, err := w.forProject(ctx, "/")
+	w, err := w.forInspection(ctx, "/")
 	if err != nil {
 		return MountListResult{}, err
 	}
@@ -1240,8 +1261,8 @@ func (w *LocalWorkspace) ListMounts(ctx context.Context) (MountListResult, error
 		}
 		out = append(out, mount)
 	}
-	result := MountListResult{Mounts: out}
-	if w.checked != nil {
+	result := MountListResult{Mounts: out, ProjectCheck: w.projectCheck()}
+	if w.checked != nil && w.checked.client != nil {
 		result.Project = &w.checked.detail
 	}
 	return result, nil
@@ -1255,7 +1276,7 @@ func (w *LocalWorkspace) Refresh(ctx context.Context, mountPath string) (Refresh
 	if err != nil {
 		return RefreshResult{}, NormalizeError(err)
 	}
-	w, err = w.projectOperation(ctx, normalized, true)
+	w, err = w.projectOperation(ctx, normalized, projectOptions{refresh: true})
 	if err != nil {
 		return RefreshResult{}, err
 	}
@@ -1393,6 +1414,7 @@ type scopedConcept struct {
 }
 
 type scopedSet struct {
+	workspace     *LocalWorkspace
 	ProjectIssues []remotesource.ProjectIssue
 	Path          string
 	Paths         []string
@@ -1417,7 +1439,7 @@ func (w *LocalWorkspace) scope(ctx context.Context, inputPath string) (scopedSet
 	if err != nil {
 		return scopedSet{}, NormalizeError(err)
 	}
-	scoped := scopedSet{Path: normalized, Mounts: mounts}
+	scoped := scopedSet{Path: normalized, Mounts: mounts, workspace: w}
 	if w.checked != nil {
 		scoped.ProjectIssues = w.checked.detail.Issues
 	}

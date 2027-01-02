@@ -140,9 +140,16 @@ func buildTLSConfig() (*tls.Config, error) {
 
 // OpenBrowser opens an HTTPS (or loopback HTTP) verification URL in the user's browser.
 func OpenBrowser(targetURL string) error {
+	_, err := StartBrowser(targetURL, "")
+	return err
+}
+
+// StartBrowser reports the opener's exit asynchronously. A browser can stay
+// open past approval, or exit successfully before the page is requested.
+func StartBrowser(targetURL, browser string) (<-chan error, error) {
 	validated, err := ValidateEndpointURL(targetURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
@@ -152,6 +159,14 @@ func OpenBrowser(targetURL string) error {
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", validated)
 	default:
 		cmd = exec.Command("xdg-open", validated)
+		if browser != "" {
+			cmd.Env = append(os.Environ(), "BROWSER="+browser)
+		}
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	return done, nil
 }

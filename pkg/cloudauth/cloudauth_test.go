@@ -422,6 +422,147 @@ func newMockDeviceServer(t *testing.T) *mockDeviceServer {
 	return m
 }
 
+type testKeychain map[string]string
+
+func (k testKeychain) Get(account string) (string, bool, error) {
+	raw, ok := k[account]
+	return raw, ok, nil
+}
+
+func (k testKeychain) Set(account, value string) error {
+	k[account] = value
+	return nil
+}
+
+func (k testKeychain) Delete(account string) (bool, error) {
+	_, ok := k[account]
+	delete(k, account)
+	return ok, nil
+}
+
+func TestAgentLoginAndRefreshKeepDefaultServer(t *testing.T) {
+	t.Setenv("FACTILE_TOKEN", "")
+	for _, mode := range []string{"file", "keychain"} {
+		t.Run(mode, func(t *testing.T) {
+			mock := newMockDeviceServer(t)
+			dir := t.TempDir()
+			var store Store = NewFileStore(dir)
+			if mode == "keychain" {
+				store = &KeychainStore{configDir: dir, backend: testKeychain{}, fallback: NewFileStore(dir)}
+			}
+			now := time.Now()
+			client := &Client{
+				HTTPClient: mock.server.Client(), Store: store, Now: func() time.Time { return now },
+				Sleep: func(context.Context, time.Duration) error { return nil },
+			}
+			checkDefault := func(want string) {
+				t.Helper()
+				if got, err := store.DefaultServer(); err != nil || got != want {
+					t.Fatalf("default server = %q, %v, want %q", got, err, want)
+				}
+			}
+			login := LoginOptions{Server: mock.server.URL, DeferOrganization: true}
+			if _, err := client.Login(t.Context(), login, nil); err != nil {
+				t.Fatal(err)
+			}
+			checkDefault(mock.server.URL)
+			const primary = "https://primary.example"
+			if err := store.Save(StoredCredential{Server: primary, AccessToken: "unchanged"}); err != nil {
+				t.Fatal(err)
+			}
+			checkDefault(primary)
+			if _, err := client.Login(t.Context(), login, nil); err != nil {
+				t.Fatal(err)
+			}
+			checkDefault(primary)
+			now = now.Add(time.Hour)
+			if token, err := client.EnsureToken(t.Context(), mock.server.URL); err != nil || !token.Refreshed {
+				t.Fatal("automatic refresh failed")
+			}
+			checkDefault(primary)
+			if current, ok, err := store.Load(primary); err != nil || !ok || current.AccessToken != "unchanged" {
+				t.Fatal("primary credentials were disturbed")
+			}
+			login.DeferOrganization = false
+			if _, err := client.Login(t.Context(), login, nil); err != nil {
+				t.Fatal(err)
+			}
+			checkDefault(mock.server.URL)
+		})
+	}
+}
+
+type failingStore struct {
+	Store
+	partial bool
+}
+
+func (s failingStore) Save(cred StoredCredential) error {
+	if s.partial {
+		if err := s.Store.Save(cred); err != nil {
+			return err
+		}
+	}
+	return errors.New("save failed")
+}
+
+func TestAgentLoginCleansUpOnlyUnsavedGrants(t *testing.T) {
+	for _, tc := range []struct{ failure, wantRevoke, wantError string }{
+		{"account", "refresh-token-1", "account_mismatch"},
+		{"organization", "refresh-token-1", "organization_unavailable"},
+		{"access only", "access-token-1", "account_mismatch"},
+		{"shared access", "", "account_mismatch"},
+		{"shared refresh", "", "account_mismatch"},
+		{"failed save", "refresh-token-1", "save failed"},
+		{"partial save", "", "save failed"},
+		{"failed cleanup", "refresh-token-1", "account_mismatch"},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
+			mock := newMockDeviceServer(t)
+			store := NewFileStore(t.TempDir())
+			client := &Client{HTTPClient: mock.server.Client(), Store: store, Sleep: func(context.Context, time.Duration) error { return nil }}
+			opts := LoginOptions{Server: mock.server.URL, DeferOrganization: true, ExpectedPrincipalID: "other"}
+			old := StoredCredential{Server: opts.Server, AccessToken: "old", RefreshToken: "older", PrincipalID: "acct_alice"}
+			switch tc.failure {
+			case "organization":
+				opts.ExpectedPrincipalID, opts.Org = "", "missing"
+			case "access only":
+				mock.activeRef = ""
+			case "shared access":
+				old.AccessToken = mock.activeAccess
+			case "shared refresh":
+				old.RefreshToken = mock.activeRef
+			case "failed save", "partial save":
+				opts.ExpectedPrincipalID = ""
+				client.Store = failingStore{Store: store, partial: tc.failure == "partial save"}
+			case "failed cleanup":
+				mock.server.Config.Handler.(*http.ServeMux).HandleFunc("POST /oauth/revoke/", func(w http.ResponseWriter, r *http.Request) {
+					mock.mu.Lock()
+					mock.revoked = append(mock.revoked, r.FormValue("token"))
+					mock.mu.Unlock()
+					http.Error(w, "private provider failure", http.StatusServiceUnavailable)
+				})
+			}
+			if err := store.Save(old); err != nil {
+				t.Fatal(err)
+			}
+			_, err := client.Login(t.Context(), opts, nil)
+			var failure *Error
+			if err == nil || !(errors.As(err, &failure) && failure.Code == tc.wantError || err.Error() == tc.wantError) {
+				t.Fatal("original rejection was lost")
+			}
+			mock.mu.Lock()
+			defer mock.mu.Unlock()
+			if strings.Join(mock.revoked, ",") != tc.wantRevoke {
+				t.Fatal("unexpected grant revocation")
+			}
+			if got, ok, err := store.Load(opts.Server); err != nil || !ok || tc.failure != "partial save" && got.AccessToken != old.AccessToken {
+				t.Fatal("stored credentials lost")
+			}
+		})
+	}
+}
+
 func TestDeviceFlowLoginRefreshStatusAndLogout(t *testing.T) {
 	mockSrv := newMockDeviceServer(t)
 	store := NewFileStore(t.TempDir())

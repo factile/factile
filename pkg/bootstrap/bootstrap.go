@@ -454,6 +454,15 @@ type initLayout struct {
 	rootManifest      *vfs.Manifest
 }
 
+func (layout initLayout) bundleChanged() bool {
+	return layout.rootManifest == nil || layout.rootManifest.Bundle == nil || *layout.rootManifest.Bundle != layout.bundle
+}
+
+// WritesBundleMetadata includes existing manifests that need missing fields filled.
+func (plan InitPlan) WritesBundleMetadata() bool {
+	return plan.layout.bundleChanged() || (plan.layout.bundle.ID == "" && plan.options.AssignID)
+}
+
 func inspectInitLayout(opts Options) (initLayout, error) {
 	invocationDir, err := initWorkDir(opts.WorkDir)
 	if err != nil {
@@ -785,10 +794,9 @@ func ensureInitLayout(layout initLayout, now time.Time) ([]FileChange, error) {
 		if layout.rootManifest != nil {
 			bundle = *layout.rootManifest
 		}
-		bundleChanged := bundle.Bundle == nil || *bundle.Bundle != layout.bundle
 		bundleConfig := layout.bundle
 		bundle.Bundle = &bundleConfig
-		change, err = writeManifest(workDir, vfs.ManifestPath(layout.rootBundleDir), bundle, bundleChanged)
+		change, err = writeManifest(workDir, vfs.ManifestPath(layout.rootBundleDir), bundle, layout.bundleChanged())
 		if err != nil {
 			return nil, err
 		}

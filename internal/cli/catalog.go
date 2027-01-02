@@ -16,8 +16,10 @@ List the projects, knowledge bases and organization or team defaults visible
 to your signed-in human account. This online check needs no workspace. It
 does not sign in, connect, change your saved organization or read documents.
 
-Check the account and memberships first. If needed, sign in privately
-with factile setup codex and approve on any device. Keep the code private.
+Check the account and memberships first. For agent-led sign-in, use
+factile auth login --agent --org acme --json. On private_ui_unavailable,
+run factile setup codex --sign-in-only in your own private terminal on
+the same host. Check help on older clients. Keep links and codes private.
 
   factile auth status --json
   factile catalog --org acme --json
@@ -25,7 +27,8 @@ with factile setup codex and approve on any device. Keep the code private.
 Replace acme with the requested or bound organization. If several are
 possible, confirm the choice first. Choosing a slug grants no access.
 Empty lists mean nothing is visible to this account. Access failures exit
-with an error. Use factile status in a connected project for actual sources.`
+with an error. Use factile status in a connected project for actual sources.
+See factile project setup --help to preview a selection or create a project.`
 
 func runCatalog(ctx context.Context, args []string, global globals, stdout io.Writer) (int, error) {
 	if hasHelp(args) {

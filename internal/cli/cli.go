@@ -203,7 +203,7 @@ func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 		return writeVersionResult(stdout, global)
 	case "status":
 		if hasHelp(args) {
-			return showUsage(stdout, "factile status")
+			return showUsage(stdout, "factile status\nInspect local changes, revision checks and selected sources. Project access does not establish freshness or coverage for a task.\nWhen Cloud is unavailable, project_check.scope is local and required access is unknown.")
 		}
 		if len(args) != 1 {
 			return usage(global, stdout, "factile status")
@@ -221,6 +221,8 @@ func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 		return runSetup(ctx, args, global, stdin, stdout, stderr)
 	case "catalog":
 		return runCatalog(ctx, args, global, stdout)
+	case "project":
+		return runProjectSetup(ctx, args, global, stdin, stdout)
 	case "connect":
 		return runConnect(ctx, args, global, stdout, stderr)
 	case "propose":
@@ -348,7 +350,7 @@ func runCommand(ctx context.Context, ws *factile.LocalWorkspace, args []string, 
 		return runGraph(ctx, ws, args, global, stdout)
 	case "validate":
 		if hasHelp(args) {
-			return showUsage(stdout, "factile validate <path> [--view <id>]\nValidate base OKF and optional bundle-local Concept Schema v1 profiles.\nChecks frontmatter only; unknown types remain unprofiled. Writes do not enforce profiles.\nJSON separates okf and concept_schemas, with scope and field diagnostics.\nExit 3 reports validation failures; resource limits abort the operation.")
+			return showUsage(stdout, "factile validate <path> [--view <id>]\nValidate base OKF and optional bundle-local Concept Schema v1 profiles.\nChecks frontmatter only; unknown types remain unprofiled. Writes do not enforce profiles.\nJSON separates okf and concept_schemas, with scope and field diagnostics.\nFor connected workspaces, check project_check.scope. A valid local or partial result does not validate the whole project.\nExit 3 reports validation failures; resource limits abort the operation.")
 		}
 		fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)

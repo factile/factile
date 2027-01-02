@@ -74,16 +74,36 @@ func matchesBundle(ref Reference, m vfs.Mount) bool {
 }
 
 func (w *LocalWorkspace) referenceMatches(ctx context.Context, ref Reference) ([]bundleMatch, error) {
-	mounts, err := w.mountsAt(ctx, "/")
+	op, err := w.forProject(ctx, "/")
+	if err != nil {
+		return nil, NormalizeError(err)
+	}
+	mounts, err := op.mounts()
 	if err != nil {
 		return nil, NormalizeError(err)
 	}
 	mounts = w.cachedLinkMounts(mounts)
+	partial := op.checked != nil && len(op.checked.detail.Issues) > 0
 	var result []bundleMatch
 	for _, m := range mounts {
-		if matchesBundle(ref, m) {
-			result = append(result, bundleMatch{w, mounts, m})
+		if !matchesBundle(ref, m) {
+			continue
 		}
+		// A Cloud locator in a connected project cannot fall back to
+		// a similarly named checkout or a different publisher.
+		if op.checked != nil && ref.Cloud != "" && m.Source != "factile://"+ref.Cloud {
+			continue
+		}
+		// With a missing selection a Git hint must identify the checkout.
+		if partial && ref.Git != "" {
+			if git, _ := referenceLocation(ctx, m); git != ref.Git {
+				continue
+			}
+		}
+		if partial && m.ProjectSource == nil && ref.ID == "" && ref.Git == "" && ref.Cloud == "" {
+			return nil, NewError(ErrAmbiguousTarget, "Some project sources are unavailable. Use a direct local path or a reference with a source or bundle ID.")
+		}
+		result = append(result, bundleMatch{w, mounts, m})
 	}
 	return result, nil
 }
