@@ -2,8 +2,8 @@
 name: factile
 description: Find and use repository knowledge through Factile. Use for architecture, design, and implementation decisions that need project context, and to create or edit Factile/OKF documents. Skip mechanical code edits that need no knowledge context.
 metadata:
-  version: "v0.15.0"
-  factile-content-sha256: "100f62765094298b5634c2a27602f6811b3ebbfc593ff1eaf6020c03cbf397e4"
+  version: "v0.16.0"
+  factile-content-sha256: "fffa08ff6ac8ddd8f5958a7230904da56c07fbc050f75848b36e149b830fa5ee"
 ---
 
 # Factile local knowledge workflow
