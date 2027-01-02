@@ -111,7 +111,7 @@ The Linux and macOS installer selects the latest release by default.
 Set `FACTILE_VERSION` to select a specific release tag.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/factile/factile/v0.14.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/factile/factile/v0.15.0/install.sh | bash
 ```
 
 From a checkout, build directly:
@@ -642,7 +642,7 @@ reader/curator mismatch between the skill, `AGENTS.md`, and MCP configuration.
 
 The first profile seed lives under `profiles/software/` as data: a profile
 manifest, Markdown templates, and JSON recipes. Recipes are guidance data in
-v0.14.0; there is no recipe runner or `factile recipe` command.
+v0.15.0; there is no recipe runner or `factile recipe` command.
 
 ## Local Trace
 
@@ -659,7 +659,7 @@ ledger.
 
 ## Known Limitations
 
-Factile v0.14.0 is intentionally local-first:
+Factile v0.15.0 is intentionally local-first:
 
 - Local and Git workspaces remain 100% usable offline without an account.
   Hosted `factile://` authentication, read-only remote mounts, and bundle
